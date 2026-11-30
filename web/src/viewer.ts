@@ -43,7 +43,9 @@ function updateView() {
       ? `${source.width}\u00d7${source.height} source`
       : view === "stereo"
       ? "Left eye · Right eye"
-      : "Click a controller to select it, then drag an arrow or rotation ring.";
+      : view === "left"
+      ? "Left eye"
+      : "Right eye";
   }
 }
 updateView();

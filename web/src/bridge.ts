@@ -21,7 +21,12 @@ export class Bridge {
   fov: SourceFov = { left: 1, right: 1, up: 1, down: 1 };
   ipd = 0.063;
   aim: BridgeAim = {};
+  /** One eye's half of the streamed picture, in pixels. */
+  eyeSize: [number, number] = [960, 1080];
+  /** Connection state changed. */
   onChange?: () => void;
+  /** The synthetic eyes changed (`fov`, `ipd`). */
+  onEyes?: () => void;
   private socket?: WebSocket;
   private retry = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -66,6 +71,29 @@ export class Bridge {
     this.socket?.close();
   }
 
+  /** Asks the bridge for other synthetic eyes; it answers with `xr-bridge-eyes`. */
+  requestEyes(eyes: {
+    fovTangents: [number, number, number, number];
+    ipdMeters?: number;
+    renderWidth?: number;
+    renderHeight?: number;
+  }): void {
+    this.send({ version: 1, type: "display-eyes", eyes }, true);
+  }
+
+  private applySource(source: Record<string, any> | undefined) {
+    const t = source?.fovTan as SourceFov | undefined;
+    if (
+      [t?.left, t?.right, t?.up, t?.down].every((n) =>
+        typeof n === "number" && n > 0.05 && n < 10
+      )
+    ) this.fov = t!;
+    const ipd = source?.ipdMeters;
+    if (typeof ipd === "number" && ipd > 0.03 && ipd < 0.1) this.ipd = ipd;
+    const [w, h] = [source?.displayEyeWidth, source?.displayEyeHeight];
+    if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) this.eyeSize = [w, h];
+  }
+
   private set(state: BridgeState) {
     this.state = state;
     this.onChange?.();
@@ -77,19 +105,19 @@ export class Bridge {
     const socket = new WebSocket(this.url);
     this.socket = socket;
     socket.onmessage = (event) => {
-      const hello = JSON.parse(event.data);
-      if (hello?.version !== 1 || hello.type !== "xr-bridge") return socket.close();
-      const t = hello.source?.fovTan as SourceFov | undefined;
-      if (
-        [t?.left, t?.right, t?.up, t?.down].every((n) =>
-          typeof n === "number" && n > 0.05 && n < 10
-        )
-      ) this.fov = t!;
-      const ipd = hello.source?.ipdMeters;
-      if (typeof ipd === "number" && ipd > 0.03 && ipd < 0.1) this.ipd = ipd;
+      const message = JSON.parse(event.data);
+      if (message?.version !== 1) return socket.close();
+      if (message.type === "xr-bridge-eyes") {
+        // The synthetic eyes switched (2D's view, or a headset's own).
+        this.applySource(message.source);
+        this.onEyes?.();
+        return;
+      }
+      if (message.type !== "xr-bridge") return socket.close();
+      this.applySource(message.source);
       this.aim = {};
       for (const hand of ["left", "right"] as const) {
-        const m = hello.aim?.[hand];
+        const m = message.aim?.[hand];
         if (Array.isArray(m) && m.length === 16 && m.every(Number.isFinite)) this.aim[hand] = m;
       }
       // A new connection starts the bridge's sequence check afresh.

@@ -87,6 +87,8 @@ function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } 
   };
 }
 
+/** tan of half the 2D view's horizontal field of view: 1 is 90°. */
+const HORIZONTAL_TANGENT = 1;
 /** How far in front of the eye the tip sits on the cursor ray (m). */
 const TIP_DISTANCE = 0.12;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
@@ -255,11 +257,21 @@ export function attachDesktopControl(
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     if (!bridge.ready) return;
-    // The hand sits just in front of the eye: hide its model while 2D drives it, and give it
-    // back to a headset.
+    // Taking over from a headset (or connecting): hide the hand's model, which sits just in
+    // front of the eye, and give the eyes the picture's own aspect so 2D is not stretched. A
+    // headset entering VR sends its views and gets its own eyes back from the bridge.
     if (modelsHidden !== active()) {
       modelsHidden = active();
       bridge.send({ version: 1, type: "controller-models", hidden: modelsHidden }, true);
+      if (modelsHidden) {
+        const [width, height] = bridge.eyeSize;
+        const vertical = HORIZONTAL_TANGENT * height / width;
+        bridge.requestEyes({
+          fovTangents: [HORIZONTAL_TANGENT, HORIZONTAL_TANGENT, vertical, vertical],
+          renderWidth: width,
+          renderHeight: height,
+        });
+      }
     }
     if (!active()) return;
 
@@ -299,7 +311,7 @@ export function attachDesktopControl(
       grip: keys.has("KeyG") ? 1 : 0,
       joystick: stick,
       joystickClick: keys.has("KeyC"),
-      system: keys.has("KeyM"),
+      system: false,
       a: keys.has("KeyZ") && !shift,
       b: keys.has("KeyX") && !shift,
     };
@@ -308,7 +320,9 @@ export function attachDesktopControl(
       grip: 0,
       joystick: [axis("ArrowRight", "ArrowLeft"), axis("ArrowUp", "ArrowDown")],
       joystickClick: false,
-      system: false,
+      // The left menu button is SteamVR's dashboard on Touch (the right one is reserved),
+      // as in the headset presenter.
+      system: keys.has("KeyM"),
       a: keys.has("KeyZ") && shift,
       b: keys.has("KeyX") && shift,
     };

@@ -32,6 +32,9 @@
 //! - `{"ev":"data","conn":C,"data":"…"}`
 //! - `{"ev":"closed","conn":C,"reason":…}`
 //!
+//! `PETPLAY_LINK_DIRECT_PATH` restricts the direct endpoint for path testing: `relay` makes it
+//! relay-only, an `ip:port` binds it to that address only.
+//!
 //! `--relay URL` uses that relay (a self-hosted `iroh-relay`, or `iroh-relay --dev` for tests)
 //! instead of n0's public ones. `--local` binds loopback only with no relay, for tests on one
 //! machine; its `addrs` are loopback addresses and must not be published.
@@ -262,10 +265,19 @@ async fn ensure_direct(state: &Arc<State>) -> Result<Arc<DirectNode>> {
     } else {
         // Direct P2P endpoint: keeps IP transports enabled for holepunching, guarded by
         // `DirectAllowlistHook` and never published to the topic server.
-        Endpoint::builder(presets::Minimal).relay_mode(match state.relay.clone() {
+        let builder = Endpoint::builder(presets::Minimal).relay_mode(match state.relay.clone() {
             Some(url) => RelayMode::custom([url]),
             None => default_relay_mode(),
-        })
+        });
+        // Path testing: `PETPLAY_LINK_DIRECT_PATH=relay` keeps this endpoint relay-only (what
+        // peers get when holepunching fails); an `ip:port` binds it to that address only (e.g. the
+        // LAN address, to keep a VPN interface out of path selection).
+        match std::env::var("PETPLAY_LINK_DIRECT_PATH").ok().as_deref() {
+            None | Some("") => builder,
+            Some("relay") => builder.clear_ip_transports(),
+            Some(addr) => builder
+                .bind_addr(addr.parse::<SocketAddr>().context("PETPLAY_LINK_DIRECT_PATH")?)?,
+        }
     };
     let endpoint = builder
         .address_lookup(lookup.clone())

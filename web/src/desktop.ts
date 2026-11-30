@@ -135,7 +135,7 @@ const DEG = Math.PI / 180;
  * keeps the laser on the cursor pixel at every depth; at arm's length the controller and the
  * avatar's hand are small and pivot around the camera instead of filling the view.
  */
-const TIP_DISTANCE = 0.5;
+const TIP_DISTANCE = 0.4;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
 const MOVE_METRES_PER_SECOND = 1.2;
 

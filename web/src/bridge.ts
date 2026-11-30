@@ -89,7 +89,7 @@ export class Bridge {
       )
     ) this.fov = t!;
     const ipd = source?.ipdMeters;
-    if (typeof ipd === "number" && ipd > 0.03 && ipd < 0.1) this.ipd = ipd;
+    if (typeof ipd === "number" && (ipd === 0 || (ipd > 0.03 && ipd < 0.1))) this.ipd = ipd;
     const [w, h] = [source?.displayEyeWidth, source?.displayEyeHeight];
     if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) this.eyeSize = [w, h];
   }

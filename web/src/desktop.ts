@@ -274,7 +274,9 @@ export function createDesktopControl(
     last = now;
     if (!bridge.ready) return;
     // Taking over from a headset (or connecting): hide the hand's model, which sits just in
-    // front of the eye, and give the eyes the picture's own aspect so 2D is not stretched. A
+    // front of the eye, and give the eyes the picture's own aspect so 2D is not stretched. Both
+    // eyes sit at the head centre (IPD 0): a flat view of one eye has no use for stereo, and
+    // head-locked things (PetPlay's wrist HUD) then sit where they were placed in either eye. A
     // headset entering VR sends its views and gets its own eyes back from the bridge.
     if (modelsHidden !== active()) {
       modelsHidden = active();
@@ -284,6 +286,7 @@ export function createDesktopControl(
         const vertical = HORIZONTAL_TANGENT * height / width;
         bridge.requestEyes({
           fovTangents: [HORIZONTAL_TANGENT, HORIZONTAL_TANGENT, vertical, vertical],
+          ipdMeters: 0,
           renderWidth: width,
           renderHeight: height,
         });

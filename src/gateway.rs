@@ -54,7 +54,13 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             .with_iroh(endpoint.clone())
             .with_iroh_addrs(direct)
             .with_subscriber(origin);
-        let session = client.connect(url);
+        let mut session = client.connect(url);
+        // The loopback form announces itself only once the source has answered: a dial that
+        // fails (one connect attempt, 30 s) is then a startup error its supervisor can retry,
+        // not a page that serves no stream until the gateway exits.
+        if shared.is_none() {
+            session = session.established().await.context("connecting to the source")?;
+        }
         // Give holepunching a short head start before exposing the consuming origin to
         // browsers; MoQ requests tracks lazily, so nothing flows before this. If no direct
         // path appears, the stream continues over the relay.

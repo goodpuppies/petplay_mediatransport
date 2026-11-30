@@ -28,9 +28,10 @@
  * view. The page can't see VRChat's menu state, so it keeps none: whatever VRChat has open is
  * readable.
  *
- * Tab (VRChat running) opens a text box for VRChat's chatbox (OSC `/chatbox/input`, through the
- * bridge): Enter posts, Tab or Esc closes; VRChat shows the typing indicator meanwhile. VRChat's
- * own text fields use its in-game keyboard, which OSC can't reach.
+ * Tab (VRChat running) opens a text box for VRChat. OSC can't type into VRChat's own keyboard,
+ * so Enter puts the text on the lab machine's clipboard (through the bridge) for that keyboard's
+ * paste key; Shift+Enter posts it to the chatbox instead (OSC `/chatbox/input`). Tab or Esc
+ * closes.
  *
  * Holding R past a tap holds the menu button until VRChat opens the radial (it opens on the
  * release, `MENU_BUTTON_HOLD_MS`); while R stays held after that, the mouse drives that hand's
@@ -201,24 +202,18 @@ export function createDesktopControl(
     "2D control: point with the mouse · click trigger · Alt+click grab · right-drag look · " +
     "wheel stick · WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · " +
     "C stick click · M dashboard · arrows left stick · H swap aiming hand · in VRChat: WASD " +
-    "walk (Shift slower), Q/E turn, Space jump, Tab chatbox, R menu (tap: quick menu; hold: radial, then " +
+    "walk (Shift slower), Q/E turn, Space jump, Tab text (Enter copies for VRChat's keyboard, Shift+Enter chatbox), R menu (tap: quick menu; hold: radial, then " +
     "mouse steers and click selects while R is held)";
   canvas.after(help);
-  // VRChat's chatbox: opened with Tab, over the bottom of the picture.
+  // Text for VRChat, opened with Tab, under the picture.
   const chat = document.createElement("input");
   chat.type = "text";
-  chat.maxLength = 144;
-  chat.placeholder = "VRChat chatbox · Enter sends · Tab/Esc closes";
+  chat.maxLength = 2048;
+  chat.placeholder =
+    "Text for VRChat · Enter: copy (paste in VRChat's keyboard) · Shift+Enter: chatbox · Tab/Esc closes";
   chat.hidden = true;
   Object.assign(chat.style, { display: "block", width: "60%", margin: "4px auto", font: "16px sans-serif" });
   canvas.after(chat);
-  let typing = false;
-  const sendChat = (send: boolean) => {
-    const next = !chat.hidden && chat.value.length > 0 && !send;
-    if (!send && next === typing) return;
-    typing = next;
-    bridge.send({ version: 1, type: "vrchat-chatbox", text: chat.value, send, typing }, true);
-  };
   const openChat = () => {
     chat.hidden = false;
     keys.clear();
@@ -226,15 +221,16 @@ export function createDesktopControl(
   };
   const closeChat = () => {
     chat.hidden = true;
-    sendChat(false);
     canvas.focus();
   };
-  chat.addEventListener("input", () => sendChat(false));
   chat.addEventListener("keydown", (event) => {
     event.stopPropagation();
     if (event.key === "Enter") {
       event.preventDefault();
-      if (chat.value) sendChat(true);
+      const to = event.shiftKey ? "chatbox" : "clipboard";
+      if (chat.value) {
+        bridge.send({ version: 1, type: "vrchat-text", text: chat.value.slice(0, to === "chatbox" ? 144 : 2048), to }, true);
+      }
       chat.value = "";
       closeChat();
     } else if (event.key === "Escape" || event.key === "Tab") {
@@ -572,7 +568,6 @@ export function createDesktopControl(
       canvas.removeEventListener("keyup", onKeyUp);
       canvas.removeEventListener("blur", onBlur);
       help.remove();
-      if (typing) bridge.send({ version: 1, type: "vrchat-chatbox", text: "", send: false, typing: false }, true);
       chat.remove();
       status.remove();
       takeButton.remove();

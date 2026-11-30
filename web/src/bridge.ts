@@ -100,6 +100,14 @@ export class Bridge {
     if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) this.eyeSize = [w, h];
   }
 
+  private applyAim(aim: Record<string, unknown> | undefined) {
+    this.aim = {};
+    for (const hand of ["left", "right"] as const) {
+      const m = aim?.[hand];
+      if (Array.isArray(m) && m.length === 16 && m.every(Number.isFinite)) this.aim[hand] = m;
+    }
+  }
+
   private set(state: BridgeState) {
     this.state = state;
     this.onChange?.();
@@ -119,6 +127,11 @@ export class Bridge {
         this.onEyes?.();
         return;
       }
+      if (message.type === "xr-bridge-aim") {
+        // The controller models changed (e.g. to VRChat's aim): their tips with them.
+        this.applyAim(message.aim);
+        return;
+      }
       if (message.type === "xr-bridge-mode") {
         this.mode = {
           mode: message.mode === "vrchat" ? "vrchat" : "steamvr",
@@ -131,11 +144,7 @@ export class Bridge {
       if (message.type !== "xr-bridge") return;
       this.applySource(message.source);
       this.mode = { mode: "steamvr", app: null, dashboard: false };
-      this.aim = {};
-      for (const hand of ["left", "right"] as const) {
-        const m = message.aim?.[hand];
-        if (Array.isArray(m) && m.length === 16 && m.every(Number.isFinite)) this.aim[hand] = m;
-      }
+      this.applyAim(message.aim);
       // A new connection starts the bridge's sequence check afresh.
       this.sequence = 0;
       this.retry = 0;

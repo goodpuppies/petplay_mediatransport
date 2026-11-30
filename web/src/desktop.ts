@@ -28,6 +28,10 @@
  * view. The page can't see VRChat's menu state, so it keeps none: whatever VRChat has open is
  * readable.
  *
+ * Tab (VRChat running) opens a text box for VRChat's chatbox (OSC `/chatbox/input`, through the
+ * bridge): Enter posts, Tab or Esc closes; VRChat shows the typing indicator meanwhile. VRChat's
+ * own text fields use its in-game keyboard, which OSC can't reach.
+ *
  * Holding R past a tap holds the menu button until VRChat opens the radial (it opens on the
  * release, `MENU_BUTTON_HOLD_MS`); while R stays held after that, the mouse drives that hand's
  * stick (moving away from where it was when the radial opened) and the left button its trigger:
@@ -104,15 +108,6 @@ function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } 
   };
 }
 
-/**
- * VRChat's pointer ray in the frame of SteamVR's tip (x right, y up, −z along the ray), for the
- * right hand; the left mirrors x. VRChat aims from `/pose/raw` with an offset of its own, so with
- * the tip on the cursor ray its laser landed ~1.9° right and ~1.6° low (40 cm tip) while SteamVR's
- * dashboard was exact. Measured from its pointer dot on the quick menu in stream frames at two
- * tip distances (40 and 20 cm): the horizontal miss didn't change with distance (an origin
- * shift), the vertical one grew as the tip came closer (a tilt). Applied in VRChat mode only.
- */
-const VRCHAT_RAY = { origin: [0.018, -0.007, 0] as Vec3, pitch: -0.052 };
 
 /** tan of half the 2D view's horizontal field of view: 1 is 90°. */
 const HORIZONTAL_TANGENT = 1;
@@ -206,9 +201,47 @@ export function createDesktopControl(
     "2D control: point with the mouse · click trigger · Alt+click grab · right-drag look · " +
     "wheel stick · WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · " +
     "C stick click · M dashboard · arrows left stick · H swap aiming hand · in VRChat: WASD " +
-    "walk (Shift slower), Q/E turn, Space jump, R menu (tap: quick menu; hold: radial, then " +
+    "walk (Shift slower), Q/E turn, Space jump, Tab chatbox, R menu (tap: quick menu; hold: radial, then " +
     "mouse steers and click selects while R is held)";
   canvas.after(help);
+  // VRChat's chatbox: opened with Tab, over the bottom of the picture.
+  const chat = document.createElement("input");
+  chat.type = "text";
+  chat.maxLength = 144;
+  chat.placeholder = "VRChat chatbox · Enter sends · Tab/Esc closes";
+  chat.hidden = true;
+  Object.assign(chat.style, { display: "block", width: "60%", margin: "4px auto", font: "16px sans-serif" });
+  canvas.after(chat);
+  let typing = false;
+  const sendChat = (send: boolean) => {
+    const next = !chat.hidden && chat.value.length > 0 && !send;
+    if (!send && next === typing) return;
+    typing = next;
+    bridge.send({ version: 1, type: "vrchat-chatbox", text: chat.value, send, typing }, true);
+  };
+  const openChat = () => {
+    chat.hidden = false;
+    keys.clear();
+    chat.focus();
+  };
+  const closeChat = () => {
+    chat.hidden = true;
+    sendChat(false);
+    canvas.focus();
+  };
+  chat.addEventListener("input", () => sendChat(false));
+  chat.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (chat.value) sendChat(true);
+      chat.value = "";
+      closeChat();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      closeChat();
+    }
+  });
   const status = document.createElement("span");
   const takeButton = document.createElement("button");
   takeButton.textContent = "Take control";
@@ -293,6 +326,11 @@ export function createDesktopControl(
     // Alt alone would toggle the browser's menu bar; it is the grab modifier here.
     if (event.key === "Alt") event.preventDefault();
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.code === "Tab") {
+      event.preventDefault();
+      if (bridge.mode.app === "vrchat") openChat();
+      return;
+    }
     if (event.code === "KeyH" && !event.repeat) {
       aimHand = aimHand === "right" ? "left" : "right";
       showState();
@@ -339,22 +377,16 @@ export function createDesktopControl(
 
   /** The raw controller pose that puts this hand's tip at `position`, facing `direction`. */
   /**
-   * The raw controller pose that puts this hand's tip at `position`, facing `direction`. With
-   * `vrchat`, VRChat's own pointer ray ({@link VRCHAT_RAY}) is what lands there instead.
+   * The raw controller pose that puts this hand's tip at `position`, facing `direction`. In VRChat
+   * mode the bridge switches to models whose tip is VRChat's own pointer ray, and sends their tips
+   * (`bridge.aim`), so that ray is what lands there.
    */
-  function handPose(hand: Hand, position: Vec3, direction: Vec3, up: Vec3, vrchat = false) {
+  function handPose(hand: Hand, position: Vec3, direction: Vec3, up: Vec3) {
     // Tip axes: −z along the ray, y as close to the head's up as the ray allows.
     const x = normalize(cross(direction, up));
     const y = cross(x, direction);
     const tipRotation = qFromAxes(x, y, scale(direction, -1));
-    let tip = tipOffset(bridge.aim[hand]);
-    if (vrchat) {
-      const [ox, oy, oz] = VRCHAT_RAY.origin;
-      tip = {
-        position: add(tip.position, qRotate(tip.rotation, [hand === "left" ? -ox : ox, oy, oz])),
-        rotation: qMul(tip.rotation, qAxis([1, 0, 0], VRCHAT_RAY.pitch)),
-      };
-    }
+    const tip = tipOffset(bridge.aim[hand]);
     // raw · tip = aim  →  raw = aim · tip⁻¹
     const rotation = qMul(tipRotation, qConj(tip.rotation));
     return {
@@ -437,7 +469,6 @@ export function createDesktopControl(
       add(ray.origin, scale(ray.direction, TIP_DISTANCE)),
       ray.direction,
       up,
-      vrchat,
     );
     const side = menuHand === "left" ? -1 : 1;
     if (vrchat) {
@@ -541,6 +572,8 @@ export function createDesktopControl(
       canvas.removeEventListener("keyup", onKeyUp);
       canvas.removeEventListener("blur", onBlur);
       help.remove();
+      if (typing) bridge.send({ version: 1, type: "vrchat-chatbox", text: "", send: false, typing: false }, true);
+      chat.remove();
       status.remove();
       takeButton.remove();
     },

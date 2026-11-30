@@ -279,9 +279,23 @@ async function main() {
     updateButtons();
     offer();
   }
+  // The worker sends a picture every display frame, still scene or not: nothing for 3 s means
+  // the stream is gone (a lab restart), and the session just waits. Reload once it's back.
+  let lastReceived = -1, quietSince = performance.now();
+  const watchdog = setInterval(() => {
+    if (stats.received !== lastReceived) {
+      lastReceived = stats.received;
+      quietSince = performance.now();
+    } else if (performance.now() - quietSince > 3000 && document.visibilityState === "visible") {
+      clearInterval(watchdog);
+      status.textContent = "Stream lost · reconnecting…";
+      void reloadWhenBack();
+    }
+  }, 500);
   try {
     await receiver.run();
   } finally {
+    clearInterval(watchdog);
     stopped = true;
     endXr?.();
     poseTrack.close();
@@ -292,8 +306,24 @@ async function main() {
     cancelAnimationFrame(animation);
   }
 }
+/**
+ * A stream that was live and ended (the lab restarted its worker or gateway): reload once the
+ * gateway answers again. A page that never connected doesn't retry, so a broken page doesn't loop.
+ */
+async function reloadWhenBack() {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      if ((await fetch("/config.json", { cache: "no-store" })).ok) return location.reload();
+    } catch { /* Not back yet. */ }
+  }
+}
 main().catch((error) => {
   stats.errors.push(String(error));
   status.textContent = String(error);
   console.error(error);
+}).finally(() => {
+  if (!stats.connected) return;
+  status.textContent += " · reconnecting…";
+  void reloadWhenBack();
 });

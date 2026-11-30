@@ -94,25 +94,41 @@ const TIP_DISTANCE = 0.12;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
 const MOVE_METRES_PER_SECOND = 1.2;
 
+/** What the page hands this module: it lives in the page shell and outlives every swap. */
+export type DesktopContext = {
+  canvas: HTMLCanvasElement;
+  bridge: Bridge;
+  /** Which part of the picture the canvas shows. */
+  getView(): StreamView;
+  /** False while a WebXR session drives the devices. */
+  active(): boolean;
+};
+/** State carried into the next build of this module (hot swap). */
+export type DesktopSnapshot = {
+  head: { position: Vec3; yaw: number; pitch: number };
+  cursor: [number, number];
+  modelsHidden: boolean | null;
+};
 export type DesktopControl = {
   /** The ray and pose sent for the right hand, for checks from DevTools. */
   readonly state: Record<string, unknown>;
+  snapshot(): DesktopSnapshot;
   close(): void;
 };
 
 /**
- * Drives the synthetic devices while `active()` (not while a WebXR session owns them).
- * `getView` says which part of the picture the canvas shows.
+ * Built separately (`dist/desktop.js`) and swapped by the page whenever it is rebuilt
+ * (hot.ts): `previous` is the outgoing build's snapshot, so the view doesn't jump.
  */
-export function attachDesktopControl(
-  canvas: HTMLCanvasElement,
-  bridge: Bridge,
-  getView: () => StreamView,
-  active: () => boolean,
+export function createDesktopControl(
+  { canvas, bridge, getView, active }: DesktopContext,
+  previous?: DesktopSnapshot,
 ): DesktopControl {
-  const head = { position: [0, 1.6, 0] as Vec3, yaw: 0, pitch: 0 };
+  const head = previous
+    ? { ...previous.head, position: [...previous.head.position] as Vec3 }
+    : { position: [0, 1.6, 0] as Vec3, yaw: 0, pitch: 0 };
   // Cursor in canvas coordinates (0..1); straight ahead until the mouse arrives.
-  let cursor: [number, number] = [0.5, 0.5];
+  let cursor: [number, number] = previous?.cursor ?? [0.5, 0.5];
   let looking = false, trigger = false;
   let wheel: [number, number] = [0, 0], wheelUntil = 0;
   const keys = new Set<string>();
@@ -142,7 +158,7 @@ export function attachDesktopControl(
     takeButton.hidden = bridge.state !== "taken-over";
   };
   // What the driver was last asked to show; a new connection starts from the driver's default.
-  let modelsHidden: boolean | null = null;
+  let modelsHidden: boolean | null = previous?.modelsHidden ?? null;
   const previousOnChange = bridge.onChange;
   bridge.onChange = () => {
     previousOnChange?.();
@@ -341,8 +357,11 @@ export function attachDesktopControl(
 
   return {
     state,
+    snapshot: () => ({ head, cursor, modelsHidden }),
     close() {
       cancelAnimationFrame(frame);
+      bridge.onChange = previousOnChange;
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);

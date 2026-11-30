@@ -41,12 +41,15 @@ pub fn start(quic: SocketAddr, fingerprint: &str) -> Result<()> {
             let method = parts.next().unwrap_or("");
             let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
             let file = |name: &str| std::fs::read(root.join(name)).ok();
+            // A build stamp is the content's hash, not its mtime: the viewer's watcher rewrites
+            // every output on any change, and only a module whose code changed may swap.
             let modified = |name: &str| {
-                std::fs::metadata(root.join(name))
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis().to_string().into_bytes())
+                use std::hash::{Hash, Hasher};
+                std::fs::read(root.join(name)).ok().map(|bytes| {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    bytes.hash(&mut hasher);
+                    format!("{:016x}", hasher.finish()).into_bytes()
+                })
             };
             let found = |mime, body: Option<Vec<u8>>| match body {
                 Some(body) => ("200 OK", mime, body),
@@ -59,16 +62,26 @@ pub fn start(quic: SocketAddr, fingerprint: &str) -> Result<()> {
                     b"GET required".to_vec(),
                 )
             } else {
+                // Built modules (`dist/<name>.js`) and their build stamps (`/build/<name>.js`), so
+                // the page can hot-swap the ones built to be swapped (presenter, 2D controller)
+                // and reload itself for the rest. Names are plain lowercase words: no paths.
+                let module = |path: &str| {
+                    path.strip_suffix(".js")
+                        .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase()))
+                        .map(|name| format!("dist/{name}.js"))
+                };
                 match path {
                     "/" => found("text/html; charset=utf-8", file("index.html")),
-                    "/viewer.js" => found("text/javascript; charset=utf-8", file("dist/viewer.js")),
-                    // A hot-swappable XR presenter, and its build stamp for change polling.
-                    "/presenter.js" => {
-                        found("text/javascript; charset=utf-8", file("dist/presenter.js"))
-                    }
+                    // The presenter's stamp, for pages from before `/build/<name>.js`.
                     "/build" => found("text/plain", modified("dist/presenter.js")),
                     "/config.json" => ("200 OK", "application/json", config.clone()),
-                    _ => found("text/plain", None),
+                    _ => match path.strip_prefix("/build/").and_then(module) {
+                        Some(built) => found("text/plain", modified(&built)),
+                        None => match path.strip_prefix('/').and_then(module) {
+                            Some(built) => found("text/javascript; charset=utf-8", file(&built)),
+                            None => found("text/plain", None),
+                        },
+                    },
                 }
             };
             let header = format!(

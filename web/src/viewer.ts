@@ -1,7 +1,8 @@
 import { drawStreamFrame, showsWholePicture, type StreamView } from "./view";
 import { attachRemoteInput } from "./input";
 import { Bridge } from "./bridge";
-import { attachDesktopControl } from "./desktop";
+import type * as Desktop from "./desktop";
+import { hotModule, watchPageBuild } from "./hot";
 import { sessionInit, type SourcePose, startXr, type XrStats, xrSupported } from "./xr";
 import { connectReceiver, createReceiverStats } from "./receiver";
 const canvas = document.querySelector<HTMLCanvasElement>("#video")!;
@@ -119,10 +120,24 @@ async function main() {
     : undefined;
   const bridge = bridgeUrl && sideBySide ? new Bridge(bridgeUrl) : undefined;
   // `?input=` (PetPlay's own pointer input) and the 2D controller both own the canvas pointer.
+  // Hot-swapped on every rebuild (hot.ts); the rest of this page reloads itself instead.
+  const desktopContext: Desktop.DesktopContext = {
+    canvas,
+    bridge: bridge!,
+    getView: () => view,
+    active: () => !xrActive,
+  };
   const desktop = bridge && !inputAddress
-    ? attachDesktopControl(canvas, bridge, () => view, () => !xrActive)
+    ? await hotModule<typeof Desktop, Desktop.DesktopSnapshot, Desktop.DesktopControl>(
+      "desktop",
+      (module, previous) => module.createDesktopControl(desktopContext, previous),
+    ).catch((error) => {
+      stats.errors.push(`2D control: ${error}`);
+      return undefined;
+    })
     : undefined;
-  (window as any).petplayDesktop = desktop?.state;
+  Object.defineProperty(window, "petplayDesktop", { get: () => desktop?.current.state });
+  const stopPageWatch = await watchPageBuild("viewer", () => !xrActive);
   let animation = 0, stopped = false;
   function present(now: number) {
     if (stopped) return;
@@ -271,7 +286,8 @@ async function main() {
     endXr?.();
     poseTrack.close();
     closeInput?.();
-    desktop?.close();
+    desktop?.stop();
+    stopPageWatch();
     bridge?.close();
     cancelAnimationFrame(animation);
   }

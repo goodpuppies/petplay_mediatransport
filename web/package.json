@@ -5,7 +5,9 @@
   "dependencies": { "@moq/net": "0.4.7" },
   "devDependencies": { "typescript": "5.9.3" },
   "scripts": {
-    "build": "bun build src/viewer.ts --outfile dist/viewer.js --target browser && bun run build:presenter",
+    "build": "bun build src/viewer.ts --outfile dist/viewer.js --target browser && bun run build:presenter && bun run build:desktop",
+    "build:desktop": "bun build src/desktop.ts --outfile dist/desktop.js --target browser --format esm",
+    "watch": "bun build src/viewer.ts src/presenter.ts src/desktop.ts --outdir dist --target browser --format esm --watch",
     "build:presenter": "bun build src/presenter.ts --outfile dist/presenter.js --target browser --format esm",
     "check": "tsc --noEmit"
   }

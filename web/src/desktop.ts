@@ -104,6 +104,16 @@ function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } 
   };
 }
 
+/**
+ * VRChat's pointer ray in the frame of SteamVR's tip (x right, y up, −z along the ray), for the
+ * right hand; the left mirrors x. VRChat aims from `/pose/raw` with an offset of its own, so with
+ * the tip on the cursor ray its laser landed ~1.9° right and ~1.6° low (40 cm tip) while SteamVR's
+ * dashboard was exact. Measured from its pointer dot on the quick menu in stream frames at two
+ * tip distances (40 and 20 cm): the horizontal miss didn't change with distance (an origin
+ * shift), the vertical one grew as the tip came closer (a tilt). Applied in VRChat mode only.
+ */
+const VRCHAT_RAY = { origin: [0.018, -0.007, 0] as Vec3, pitch: -0.052 };
+
 /** tan of half the 2D view's horizontal field of view: 1 is 90°. */
 const HORIZONTAL_TANGENT = 1;
 /** The left stick's deflection for WASD with Shift held in VRChat mode: a slow walk. */
@@ -328,12 +338,23 @@ export function createDesktopControl(
   }
 
   /** The raw controller pose that puts this hand's tip at `position`, facing `direction`. */
-  function handPose(hand: Hand, position: Vec3, direction: Vec3, up: Vec3) {
+  /**
+   * The raw controller pose that puts this hand's tip at `position`, facing `direction`. With
+   * `vrchat`, VRChat's own pointer ray ({@link VRCHAT_RAY}) is what lands there instead.
+   */
+  function handPose(hand: Hand, position: Vec3, direction: Vec3, up: Vec3, vrchat = false) {
     // Tip axes: −z along the ray, y as close to the head's up as the ray allows.
     const x = normalize(cross(direction, up));
     const y = cross(x, direction);
     const tipRotation = qFromAxes(x, y, scale(direction, -1));
-    const tip = tipOffset(bridge.aim[hand]);
+    let tip = tipOffset(bridge.aim[hand]);
+    if (vrchat) {
+      const [ox, oy, oz] = VRCHAT_RAY.origin;
+      tip = {
+        position: add(tip.position, qRotate(tip.rotation, [hand === "left" ? -ox : ox, oy, oz])),
+        rotation: qMul(tip.rotation, qAxis([1, 0, 0], VRCHAT_RAY.pitch)),
+      };
+    }
     // raw · tip = aim  →  raw = aim · tip⁻¹
     const rotation = qMul(tipRotation, qConj(tip.rotation));
     return {
@@ -416,6 +437,7 @@ export function createDesktopControl(
       add(ray.origin, scale(ray.direction, TIP_DISTANCE)),
       ray.direction,
       up,
+      vrchat,
     );
     const side = menuHand === "left" ? -1 : 1;
     if (vrchat) {

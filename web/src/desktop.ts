@@ -131,12 +131,11 @@ const MENU_VIEW_PITCH = Math.PI / 4;
 const MENU_VIEW_TURN = { yaw: -23, pitch: 30, roll: -13 };
 const DEG = Math.PI / 180;
 /**
- * Where the aiming tip sits on the cursor ray, from the eye (m). Negative: behind the eye. The
- * laser still runs along the eye's line of sight through the cursor pixel, so it hits what is
- * under the cursor at every depth, while the controller and the avatar's hand stay behind the
- * camera, out of view, pivoting around it as the cursor moves.
+ * How far in front of the eye the aiming tip sits on the cursor ray (m). Anywhere on that ray
+ * keeps the laser on the cursor pixel at every depth; at arm's length the controller and the
+ * avatar's hand are small and pivot around the camera instead of filling the view.
  */
-const TIP_DISTANCE = -0.15;
+const TIP_DISTANCE = 0.5;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
 const MOVE_METRES_PER_SECOND = 1.2;
 

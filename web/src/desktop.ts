@@ -111,8 +111,15 @@ const MENU_HOLD_MS = 600;
  * eyes. From the vrlab recipe (head at eye height).
  */
 const MENU_OPEN_OFFSET: Vec3 = [0.02, -0.02, -0.35];
-const MENU_VIEW_OFFSET: Vec3 = [0.02, -0.1, -0.35];
+const MENU_VIEW_OFFSET: Vec3 = [0.19, -0.01, -0.55];
 const MENU_VIEW_PITCH = Math.PI / 4;
+/**
+ * Turns the hand once the menu is up so VRChat's quick menu (which sits beside the hand) faces
+ * the eyes square-on, in degrees, in the head's frame (mirrored for the right hand): yaw about
+ * up, pitch about right, roll about the view axis. Tuned against the stream.
+ */
+const MENU_VIEW_TURN = { yaw: -23, pitch: 30, roll: -13 };
+const DEG = Math.PI / 180;
 /** How far in front of the eye the tip sits on the cursor ray (m). */
 const TIP_DISTANCE = 0.12;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
@@ -388,7 +395,20 @@ export function createDesktopControl(
       const offset = holding ? MENU_OPEN_OFFSET : MENU_VIEW_OFFSET;
       poses[menuHand] = {
         position: add(head.position, qRotate(rotation, [side * offset[0], offset[1], offset[2]])),
-        rotation: holding ? rotation : qMul(rotation, qAxis([1, 0, 0], MENU_VIEW_PITCH)),
+        rotation: holding ? rotation : qMul(
+          rotation,
+          qMul(
+            qMul(
+              // Tuned on the left hand; the right one mirrors yaw and roll.
+              qAxis([0, 1, 0], -side * MENU_VIEW_TURN.yaw * DEG),
+              qAxis([1, 0, 0], MENU_VIEW_TURN.pitch * DEG),
+            ),
+            qMul(
+              qAxis([0, 0, 1], -side * MENU_VIEW_TURN.roll * DEG),
+              qAxis([1, 0, 0], MENU_VIEW_PITCH),
+            ),
+          ),
+        ),
       };
     } else {
       // The other hand waits low by its hip, out of view, pointing ahead and down.

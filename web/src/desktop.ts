@@ -23,10 +23,15 @@
  * button (VRChat's menu: tap for the quick menu, hold for the radial). Opening the dashboard gives
  * the keys back to SteamVR.
  *
- * VRChat's menus attach to the hand that opened them, so while one is up that hand holds it where
- * it can be read: in front of the eyes, pitched to face them, following the view (the pose from
- * `utils/vrlab/camera.ts`, markdown/vrlab-vrchat-radial-menu.md). The page can't see VRChat's
- * menu state, so it follows R: a tap toggles the quick menu, a hold opens the radial.
+ * VRChat's menus attach to the hand that opened them. In VRChat mode that hand (the non-aiming
+ * one) always holds the menu pose, in front of the eyes and turned to face them, following the
+ * view. The page can't see VRChat's menu state, so it keeps none: whatever VRChat has open is
+ * readable.
+ *
+ * Holding R past a tap holds the menu button until VRChat opens the radial (it opens on the
+ * release, `MENU_BUTTON_HOLD_MS`); while R stays held after that, the mouse drives that hand's
+ * stick (moving away from where it was when the radial opened) and the left button its trigger:
+ * point at an entry and click. Letting go of R centres the stick and gives the mouse back.
  */
 import type { Bridge } from "./bridge";
 import type { StreamView } from "./view";
@@ -103,14 +108,19 @@ function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } 
 const HORIZONTAL_TANGENT = 1;
 /** The left stick's deflection for WASD with Shift held in VRChat mode: a slow walk. */
 const SLOW_STICK = 0.35;
-/** An R press at least this long opens VRChat's radial (Action) menu instead of the quick menu. */
-const MENU_HOLD_MS = 600;
 /**
- * The menu hand, in the head's frame (x toward its own side): while R is held it is level in
- * front of the eyes; once a menu is up, a little lower and pitched up 45° so the menu faces the
- * eyes. From the vrlab recipe (head at eye height).
+ * How long a held R keeps VRChat's menu button down: long enough for VRChat to take it as a hold,
+ * which opens the radial (Action) menu on the release (the vrlab recipe holds 900 ms). A shorter
+ * R tap releases it early: the quick menu.
  */
-const MENU_OPEN_OFFSET: Vec3 = [0.02, -0.02, -0.35];
+const MENU_BUTTON_HOLD_MS = 900;
+/** Mouse travel (CSS px) for full stick deflection while R steers the radial menu. */
+const RADIAL_STICK_PIXELS = 120;
+/**
+ * The menu hand, in the head's frame (x toward its own side), and its base pitch: the vrlab
+ * recipe's pose (`utils/vrlab/camera.ts`), moved and turned below so the quick menu, which sits
+ * beside the hand, is centred and square-on.
+ */
 const MENU_VIEW_OFFSET: Vec3 = [0.19, -0.01, -0.55];
 const MENU_VIEW_PITCH = Math.PI / 4;
 /**
@@ -140,7 +150,6 @@ export type DesktopSnapshot = {
   cursor: [number, number];
   modelsHidden: boolean | null;
   aimHand?: Hand;
-  menuOpen?: boolean;
 };
 export type DesktopControl = {
   /** The ray, aiming hand, menu state and hand poses last sent, for checks from DevTools. */
@@ -164,9 +173,13 @@ export function createDesktopControl(
   let cursor: [number, number] = previous?.cursor ?? [0.5, 0.5];
   let looking = false, trigger = false, grip = false;
   let aimHand: Hand = previous?.aimHand ?? "right";
-  /** A VRChat menu is up on the non-aiming hand, as far as R presses tell. */
-  let menuOpen = previous?.menuOpen ?? false;
+  /** When R went down (VRChat mode), and the mouse travel since the radial opened. */
   let menuPressedAt: number | null = null;
+  let radialStick: [number, number] = [0, 0];
+  /** While R steers the radial: the left button pulls the menu hand's trigger. */
+  let radialTrigger = false;
+  const steeringRadial = (now = performance.now()) =>
+    menuPressedAt != null && now - menuPressedAt >= MENU_BUTTON_HOLD_MS;
   let wheel: [number, number] = [0, 0], wheelUntil = 0;
   const keys = new Set<string>();
   const state: Record<string, unknown> = {};
@@ -179,7 +192,8 @@ export function createDesktopControl(
     "2D control: point with the mouse · click trigger · Alt+click grab · right-drag look · " +
     "wheel stick · WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · " +
     "C stick click · M dashboard · arrows left stick · H swap aiming hand · in VRChat: WASD " +
-    "walk (Shift slower), Q/E turn, Space jump, R menu (tap quick, hold radial)";
+    "walk (Shift slower), Q/E turn, Space jump, R menu (tap: quick menu; hold: radial, then " +
+    "mouse steers and click selects while R is held)";
   canvas.after(help);
   const status = document.createElement("span");
   const takeButton = document.createElement("button");
@@ -189,7 +203,7 @@ export function createDesktopControl(
   const showState = () => {
     status.textContent = {
       ready: " · 2D control" + (bridge.mode.mode === "vrchat" ? " · VRChat" : "") +
-        (aimHand === "left" ? " · aiming left" : "") + (menuOpen ? " · menu up" : ""),
+        (aimHand === "left" ? " · aiming left" : ""),
       connecting: " · 2D control connecting",
       "taken-over": " · Controlled from another browser",
       offline: " · No control",
@@ -215,7 +229,11 @@ export function createDesktopControl(
   };
   const onPointerDown = (event: PointerEvent) => {
     canvas.focus();
-    if (event.button === 0) {
+    if (event.button === 0 && steeringRadial()) {
+      // Selecting a radial entry: the menu hand's trigger, the cursor stays where it was.
+      radialTrigger = true;
+      canvas.setPointerCapture(event.pointerId);
+    } else if (event.button === 0) {
       setCursor(event);
       // Alt+click grabs (grip) instead of pulling the trigger.
       if (event.altKey) grip = true;
@@ -234,10 +252,17 @@ export function createDesktopControl(
         -1.5,
         Math.min(1.5, head.pitch - event.movementY * LOOK_RADIANS_PER_PIXEL),
       );
+    } else if (steeringRadial()) {
+      // The radial menu's stick, from the mouse's travel since it opened (screen y is down).
+      const k = 1 / RADIAL_STICK_PIXELS;
+      let [x, y] = [radialStick[0] + event.movementX * k, radialStick[1] - event.movementY * k];
+      const length = Math.hypot(x, y);
+      if (length > 1) [x, y] = [x / length, y / length];
+      radialStick = [x, y];
     } else if (!looking) setCursor(event);
   };
   const onPointerUp = (event: PointerEvent) => {
-    if (event.button === 0) trigger = grip = false;
+    if (event.button === 0) trigger = grip = radialTrigger = false;
     if (event.button === 2) {
       looking = false;
       if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -256,7 +281,6 @@ export function createDesktopControl(
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.code === "KeyH" && !event.repeat) {
       aimHand = aimHand === "right" ? "left" : "right";
-      menuOpen = false;
       showState();
     }
     keys.add(event.code);
@@ -367,17 +391,18 @@ export function createDesktopControl(
     // VRChat's menu button on the non-aiming hand (left Y / right B both open it).
     const menuHand: Hand = aimHand === "right" ? "left" : "right";
     const menuKey = vrchat && keys.has("KeyR");
-    if (menuKey && menuPressedAt == null) menuPressedAt = now;
+    if (menuKey && menuPressedAt == null) {
+      menuPressedAt = now;
+      radialStick = [0, 0];
+    }
     if (!menuKey && menuPressedAt != null) {
-      // A tap toggles the quick menu; a hold opens the radial, on release.
-      menuOpen = now - menuPressedAt >= MENU_HOLD_MS ? true : !menuOpen;
       menuPressedAt = null;
-      showState();
+      radialStick = [0, 0];
+      radialTrigger = false;
     }
-    if (menuOpen && bridge.mode.app !== "vrchat") {
-      menuOpen = false;
-      showState();
-    }
+    // Down for a tap's length, or until VRChat has taken it as a hold (the radial opens then).
+    const menuButton = menuPressedAt != null && now - menuPressedAt < MENU_BUTTON_HOLD_MS;
+    const steering = steeringRadial(now);
 
     const ray = cursorRay(rotation);
     const up = qRotate(rotation, [0, 1, 0]);
@@ -389,13 +414,12 @@ export function createDesktopControl(
       up,
     );
     const side = menuHand === "left" ? -1 : 1;
-    if (menuPressedAt != null || menuOpen) {
-      // Raw controller pose in the head's frame, as the vrlab recipe sets it.
-      const holding = menuPressedAt != null;
-      const offset = holding ? MENU_OPEN_OFFSET : MENU_VIEW_OFFSET;
+    if (vrchat) {
+      // Always ready to show VRChat's menus: raw controller pose in the head's frame.
+      const offset = MENU_VIEW_OFFSET;
       poses[menuHand] = {
         position: add(head.position, qRotate(rotation, [side * offset[0], offset[1], offset[2]])),
-        rotation: holding ? rotation : qMul(
+        rotation: qMul(
           rotation,
           qMul(
             qMul(
@@ -455,7 +479,11 @@ export function createDesktopControl(
     // The mouse's trigger and grab go to the aiming hand; R to the other one's menu button.
     inputs[aimHand].trigger = trigger ? 1 : 0;
     inputs[aimHand].grip = grip || keys.has("KeyG") ? 1 : 0;
-    if (menuKey) inputs[menuHand].b = true;
+    if (menuButton) inputs[menuHand].b = true;
+    if (steering) {
+      inputs[menuHand].joystick = radialStick;
+      inputs[menuHand].trigger = radialTrigger ? 1 : 0;
+    }
     const right = poses.right, left = poses.left;
     bridge.send({
       version: 1,
@@ -466,13 +494,13 @@ export function createDesktopControl(
       right: { pose: right, input: rightInput },
       left: { pose: left, input: leftInput },
     });
-    Object.assign(state, { head: { ...head }, cursor, ray, aimHand, menuOpen, right, left });
+    Object.assign(state, { head: { ...head }, cursor, ray, aimHand, steering, right, left });
   };
   frame = requestAnimationFrame(tick);
 
   return {
     state,
-    snapshot: () => ({ head, cursor, modelsHidden, aimHand, menuOpen }),
+    snapshot: () => ({ head, cursor, modelsHidden, aimHand }),
     close() {
       cancelAnimationFrame(frame);
       bridge.onChange = previousOnChange;

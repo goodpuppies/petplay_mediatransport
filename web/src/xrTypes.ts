@@ -3,6 +3,7 @@
  * (presenter.ts, built to presenter.js). The shell owns everything that must survive a swap:
  * the session, GL context, layer, bridge socket, picture texture and the pose sequence.
  */
+import type { Bridge } from "./bridge";
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
 /** Left-eye frustum as positive tangents; the right eye mirrors it horizontally. */
@@ -36,8 +37,8 @@ export type XrOptions = {
   /** Rotational timewarp (default on; `?warp=0` turns it off for comparison). */
   warp?: boolean;
   stats?: XrStats;
-  /** `ws:`/`wss:` URL of the PetPlay XR bridge; omit to view without driving SteamVR. */
-  bridge?: string;
+  /** The page's PetPlay XR bridge; omit to view without driving SteamVR. */
+  bridge?: Bridge;
   /** Send angular velocity for SteamVR prediction (`?xrAngular=1`). */
   angularVelocity?: boolean;
   status(text: string): void;
@@ -45,13 +46,14 @@ export type XrOptions = {
 };
 /** Mutable state that outlives presenters. The bridge rejects a sequence that goes backwards. */
 export type XrShared = {
+  /** Shared with the page's bridge; the presenter increments it for each frame it sends. */
   sequence: number;
   sentAt: Map<number, number>;
   viewsSent: boolean;
   hasPicture: boolean;
   shownPose?: SourcePose;
-  fov: SourceFov;
-  bridgeReady: boolean;
+  readonly fov: SourceFov;
+  readonly bridgeReady: boolean;
 };
 export type XrContext = {
   gl: WebGL2RenderingContext;

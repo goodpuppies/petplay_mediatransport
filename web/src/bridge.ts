@@ -1,0 +1,109 @@
+/**
+ * The page's one connection to PetPlay's XR bridge (utils/xr-client-bridge.ts), shared by every
+ * input source: the 2D controller (desktop.ts) and the WebXR presenter. One socket per page, so
+ * switching between 2D and WebXR never reconnects, and one sequence, which the bridge requires
+ * to only go up.
+ *
+ * The bridge drives one client at a time and hands control to the newest; a page that was taken
+ * over (close code 4001) waits for `takeControl()` instead of grabbing it back.
+ */
+import type { SourceFov } from "./xrTypes";
+
+/** Column-major 4×4 device-from-tip transform per hand, as SteamVR reports it. */
+export type BridgeAim = { left?: number[]; right?: number[] };
+export type BridgeState = "connecting" | "ready" | "taken-over" | "offline";
+
+export class Bridge {
+  /** Last sequence sent; every `xr-frame` takes the next one. */
+  sequence = 0;
+  state: BridgeState = "connecting";
+  /** The synthetic headset's left-eye tangents (the right eye mirrors them). */
+  fov: SourceFov = { left: 1, right: 1, up: 1, down: 1 };
+  ipd = 0.063;
+  aim: BridgeAim = {};
+  onChange?: () => void;
+  private socket?: WebSocket;
+  private retry = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private readonly heartbeat: ReturnType<typeof setInterval>;
+
+  constructor(private readonly url: string) {
+    const parsed = new URL(url, location.href);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      throw Error("XR bridge URL must use WebSocket");
+    }
+    this.url = parsed.href;
+    this.heartbeat = setInterval(() => this.send({ type: "heartbeat" }), 2000);
+    this.connect();
+  }
+
+  get ready(): boolean {
+    return this.state === "ready";
+  }
+
+  /**
+   * Latest-wins: drops the message rather than queue latency behind a slow link, unless
+   * `reliable` (a one-off state change, not a pose).
+   */
+  send(message: unknown, reliable = false): void {
+    const socket = this.socket;
+    if (
+      this.ready && socket?.readyState === WebSocket.OPEN &&
+      (reliable || socket.bufferedAmount < 8192)
+    ) socket.send(JSON.stringify(message));
+  }
+
+  /** Takes control back from whichever browser took it over. */
+  takeControl(): void {
+    if (this.state !== "taken-over") return;
+    this.connect();
+  }
+
+  close(): void {
+    clearInterval(this.heartbeat);
+    clearTimeout(this.timer);
+    this.state = "offline";
+    this.socket?.close();
+  }
+
+  private set(state: BridgeState) {
+    this.state = state;
+    this.onChange?.();
+  }
+
+  private connect() {
+    clearTimeout(this.timer);
+    this.set("connecting");
+    const socket = new WebSocket(this.url);
+    this.socket = socket;
+    socket.onmessage = (event) => {
+      const hello = JSON.parse(event.data);
+      if (hello?.version !== 1 || hello.type !== "xr-bridge") return socket.close();
+      const t = hello.source?.fovTan as SourceFov | undefined;
+      if (
+        [t?.left, t?.right, t?.up, t?.down].every((n) =>
+          typeof n === "number" && n > 0.05 && n < 10
+        )
+      ) this.fov = t!;
+      const ipd = hello.source?.ipdMeters;
+      if (typeof ipd === "number" && ipd > 0.03 && ipd < 0.1) this.ipd = ipd;
+      this.aim = {};
+      for (const hand of ["left", "right"] as const) {
+        const m = hello.aim?.[hand];
+        if (Array.isArray(m) && m.length === 16 && m.every(Number.isFinite)) this.aim[hand] = m;
+      }
+      // A new connection starts the bridge's sequence check afresh.
+      this.sequence = 0;
+      this.retry = 0;
+      this.set("ready");
+    };
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      if (event.code === 4001) return this.set("taken-over");
+      if (this.state === "offline") return;
+      this.set("connecting");
+      // Back off up to 5 s; the lab may be restarting.
+      this.timer = setTimeout(() => this.connect(), Math.min(5000, 250 * 2 ** this.retry++));
+    };
+  }
+}

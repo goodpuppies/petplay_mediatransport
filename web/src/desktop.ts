@@ -1,0 +1,346 @@
+/**
+ * The 2D controller: mouse and keyboard drive the synthetic SteamVR headset and hands through
+ * the page's bridge, so the stream on the canvas can be used directly. SteamVR, VRChat and
+ * PetPlay can't tell it from a headset. See markdown/lab/README.md (the 2D controller).
+ *
+ * The cursor is the right controller's ray. The cursor pixel gives a ray from the shown eye
+ * (the synthetic headset's own tangents and IPD); the right hand is placed so that its tip,
+ * SteamVR's target ray for the controller's render model, lies on that ray a little in front
+ * of the eye. Because the ray starts on the eye's line of sight, it covers the cursor pixel at
+ * every depth: whatever is drawn under the cursor is what each application's own ray hits.
+ *
+ * The controller models are hidden while 2D drives the hands (the right one would sit in front
+ * of the eye) and shown again for WebXR or when the page disconnects.
+ *
+ * Mouse: point; left button trigger; right-drag look; wheel stick (Shift: sideways).
+ * Keys (canvas focused): WASD move, Q/E down/up, G grip, Z/X A/B (with Shift: left X/Y),
+ * C stick click, M system (SteamVR dashboard), arrows left stick.
+ */
+import type { Bridge } from "./bridge";
+import type { StreamView } from "./view";
+
+type Vec3 = [number, number, number];
+type Quat = [number, number, number, number];
+type Hand = "left" | "right";
+type HandInput = {
+  trigger: number;
+  grip: number;
+  joystick: [number, number];
+  joystickClick: boolean;
+  system: boolean;
+  a: boolean;
+  b: boolean;
+};
+
+const qMul = (a: Quat, b: Quat): Quat => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+const qConj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+const qAxis = (axis: Vec3, angle: number): Quat => {
+  const s = Math.sin(angle / 2);
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angle / 2)];
+};
+function qRotate(q: Quat, v: Vec3): Vec3 {
+  const r = qMul(qMul(q, [v[0], v[1], v[2], 0]), qConj(q));
+  return [r[0], r[1], r[2]];
+}
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const normalize = (a: Vec3): Vec3 => scale(a, 1 / Math.hypot(...a));
+
+/** Rotation whose columns are the given orthonormal axes. */
+function qFromAxes(x: Vec3, y: Vec3, z: Vec3): Quat {
+  const [m00, m10, m20] = x, [m01, m11, m21] = y, [m02, m12, m22] = z;
+  const trace = m00 + m11 + m22;
+  let q: Quat;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1) * 2;
+    q = [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, s / 4];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    q = [s / 4, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    q = [(m01 + m10) / s, s / 4, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    q = [(m02 + m20) / s, (m12 + m21) / s, s / 4, (m10 - m01) / s];
+  }
+  const n = Math.hypot(...q);
+  return q.map((c) => c / n) as Quat;
+}
+
+/** Pose of the tip in device space, from a column-major 4×4. */
+function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } {
+  if (!m) return { position: [0, 0, 0], rotation: [0, 0, 0, 1] };
+  return {
+    position: [m[12], m[13], m[14]],
+    rotation: qFromAxes([m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]),
+  };
+}
+
+/** How far in front of the eye the tip sits on the cursor ray (m). */
+const TIP_DISTANCE = 0.12;
+const LOOK_RADIANS_PER_PIXEL = 0.0025;
+const MOVE_METRES_PER_SECOND = 1.2;
+
+export type DesktopControl = {
+  /** The ray and pose sent for the right hand, for checks from DevTools. */
+  readonly state: Record<string, unknown>;
+  close(): void;
+};
+
+/**
+ * Drives the synthetic devices while `active()` (not while a WebXR session owns them).
+ * `getView` says which part of the picture the canvas shows.
+ */
+export function attachDesktopControl(
+  canvas: HTMLCanvasElement,
+  bridge: Bridge,
+  getView: () => StreamView,
+  active: () => boolean,
+): DesktopControl {
+  const head = { position: [0, 1.6, 0] as Vec3, yaw: 0, pitch: 0 };
+  // Cursor in canvas coordinates (0..1); straight ahead until the mouse arrives.
+  let cursor: [number, number] = [0.5, 0.5];
+  let looking = false, trigger = false;
+  let wheel: [number, number] = [0, 0], wheelUntil = 0;
+  const keys = new Set<string>();
+  const state: Record<string, unknown> = {};
+
+  canvas.tabIndex = 0;
+  canvas.style.outline = "none";
+  canvas.style.cursor = "crosshair";
+  const help = document.createElement("p");
+  help.textContent =
+    "2D control: point with the mouse · click trigger · right-drag look · wheel stick · " +
+    "WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · C stick click · " +
+    "M dashboard · arrows left stick";
+  canvas.after(help);
+  const status = document.createElement("span");
+  const takeButton = document.createElement("button");
+  takeButton.textContent = "Take control";
+  takeButton.onclick = () => bridge.takeControl();
+  document.querySelector("header")?.append(status, takeButton);
+  const showState = () => {
+    status.textContent = {
+      ready: " · 2D control",
+      connecting: " · 2D control connecting",
+      "taken-over": " · Controlled from another browser",
+      offline: " · No control",
+    }[bridge.state];
+    takeButton.hidden = bridge.state !== "taken-over";
+  };
+  // What the driver was last asked to show; a new connection starts from the driver's default.
+  let modelsHidden: boolean | null = null;
+  const previousOnChange = bridge.onChange;
+  bridge.onChange = () => {
+    previousOnChange?.();
+    modelsHidden = null;
+    showState();
+  };
+  showState();
+
+  const setCursor = (event: PointerEvent | MouseEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    cursor = [
+      Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+      Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+    ];
+  };
+  const onPointerDown = (event: PointerEvent) => {
+    canvas.focus();
+    if (event.button === 0) {
+      setCursor(event);
+      trigger = true;
+      canvas.setPointerCapture(event.pointerId);
+    } else if (event.button === 2) {
+      looking = true;
+      void canvas.requestPointerLock?.();
+    }
+    event.preventDefault();
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (looking && document.pointerLockElement === canvas) {
+      head.yaw -= event.movementX * LOOK_RADIANS_PER_PIXEL;
+      head.pitch = Math.max(
+        -1.5,
+        Math.min(1.5, head.pitch - event.movementY * LOOK_RADIANS_PER_PIXEL),
+      );
+    } else if (!looking) setCursor(event);
+  };
+  const onPointerUp = (event: PointerEvent) => {
+    if (event.button === 0) trigger = false;
+    if (event.button === 2) {
+      looking = false;
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+    }
+  };
+  const onWheel = (event: WheelEvent) => {
+    event.preventDefault();
+    const step = -Math.sign(event.deltaY) * 0.8;
+    wheel = event.shiftKey ? [-step, 0] : [0, step];
+    wheelUntil = performance.now() + 120;
+  };
+  const onContextMenu = (event: Event) => event.preventDefault();
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    keys.add(event.code);
+    event.preventDefault();
+  };
+  const onKeyUp = (event: KeyboardEvent) => keys.delete(event.code);
+  const onBlur = () => {
+    keys.clear();
+    trigger = false;
+  };
+  canvas.addEventListener("pointerdown", onPointerDown);
+  canvas.addEventListener("pointermove", onPointerMove);
+  canvas.addEventListener("pointerup", onPointerUp);
+  canvas.addEventListener("pointercancel", onPointerUp);
+  canvas.addEventListener("wheel", onWheel, { passive: false });
+  canvas.addEventListener("contextmenu", onContextMenu);
+  canvas.addEventListener("keydown", onKeyDown);
+  canvas.addEventListener("keyup", onKeyUp);
+  canvas.addEventListener("blur", onBlur);
+
+  /** The cursor's ray in tracking space, from the eye the canvas shows under it. */
+  function cursorRay(rotation: Quat): { origin: Vec3; direction: Vec3 } {
+    const view = getView();
+    let [u, v] = cursor;
+    let eye: Hand = view === "left" ? "left" : "right";
+    if (view === "stereo") {
+      eye = u < 0.5 ? "left" : "right";
+      u = (u % 0.5) * 2;
+    }
+    // The left eye's tangents; the right eye mirrors them (as the presenter draws them).
+    const fov = bridge.fov;
+    const left = eye === "left" ? fov.left : fov.right;
+    const right = eye === "left" ? fov.right : fov.left;
+    // The picture's top row is at +up.
+    const local: Vec3 = [-left + u * (left + right), fov.up - v * (fov.up + fov.down), -1];
+    const eyeOffset: Vec3 = [(eye === "left" ? -0.5 : 0.5) * bridge.ipd, 0, 0];
+    return {
+      origin: add(head.position, qRotate(rotation, eyeOffset)),
+      direction: normalize(qRotate(rotation, local)),
+    };
+  }
+
+  /** The raw controller pose that puts this hand's tip at `position`, facing `direction`. */
+  function handPose(hand: Hand, position: Vec3, direction: Vec3, up: Vec3) {
+    // Tip axes: −z along the ray, y as close to the head's up as the ray allows.
+    const x = normalize(cross(direction, up));
+    const y = cross(x, direction);
+    const tipRotation = qFromAxes(x, y, scale(direction, -1));
+    const tip = tipOffset(bridge.aim[hand]);
+    // raw · tip = aim  →  raw = aim · tip⁻¹
+    const rotation = qMul(tipRotation, qConj(tip.rotation));
+    return {
+      position: add(position, scale(qRotate(rotation, tip.position), -1)),
+      rotation,
+    };
+  }
+
+  let last = performance.now();
+  let frame = 0;
+  const tick = (now: number) => {
+    frame = requestAnimationFrame(tick);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (!bridge.ready) return;
+    // The hand sits just in front of the eye: hide its model while 2D drives it, and give it
+    // back to a headset.
+    if (modelsHidden !== active()) {
+      modelsHidden = active();
+      bridge.send({ version: 1, type: "controller-models", hidden: modelsHidden }, true);
+    }
+    if (!active()) return;
+
+    const yawRotation = qAxis([0, 1, 0], head.yaw);
+    const rotation = qMul(yawRotation, qAxis([1, 0, 0], head.pitch));
+    const axis = (plus: string, minus: string) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 0);
+    const move: Vec3 = [axis("KeyD", "KeyA"), axis("KeyE", "KeyQ"), -axis("KeyW", "KeyS")];
+    if (move.some((c) => c !== 0)) {
+      const horizontal = qRotate(yawRotation, [move[0], 0, move[2]]);
+      head.position = add(
+        head.position,
+        scale(add(horizontal, [0, move[1], 0]), MOVE_METRES_PER_SECOND * dt),
+      );
+      head.position[1] = Math.max(0.2, Math.min(2.5, head.position[1]));
+    }
+
+    const ray = cursorRay(rotation);
+    const up = qRotate(rotation, [0, 1, 0]);
+    const right = handPose(
+      "right",
+      add(ray.origin, scale(ray.direction, TIP_DISTANCE)),
+      ray.direction,
+      up,
+    );
+    // The left hand waits low by the left hip, out of view, pointing ahead and down.
+    const leftDirection = qRotate(yawRotation, normalize([0, -0.5, -1]));
+    const left = handPose(
+      "left",
+      add(head.position, qRotate(yawRotation, [-0.25, -0.6, -0.15])),
+      leftDirection,
+      qRotate(yawRotation, [0, 1, 0]),
+    );
+    const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
+    const stick = now < wheelUntil ? wheel : [0, 0] as [number, number];
+    const rightInput: HandInput = {
+      trigger: trigger ? 1 : 0,
+      grip: keys.has("KeyG") ? 1 : 0,
+      joystick: stick,
+      joystickClick: keys.has("KeyC"),
+      system: keys.has("KeyM"),
+      a: keys.has("KeyZ") && !shift,
+      b: keys.has("KeyX") && !shift,
+    };
+    const leftInput: HandInput = {
+      trigger: 0,
+      grip: 0,
+      joystick: [axis("ArrowRight", "ArrowLeft"), axis("ArrowUp", "ArrowDown")],
+      joystickClick: false,
+      system: false,
+      a: keys.has("KeyZ") && shift,
+      b: keys.has("KeyX") && shift,
+    };
+    bridge.send({
+      version: 1,
+      type: "xr-frame",
+      sequence: ++bridge.sequence,
+      time: now,
+      head: { position: head.position, rotation },
+      right: { pose: right, input: rightInput },
+      left: { pose: left, input: leftInput },
+    });
+    Object.assign(state, { head: { ...head }, cursor, ray, right, rightInput });
+  };
+  frame = requestAnimationFrame(tick);
+
+  return {
+    state,
+    close() {
+      cancelAnimationFrame(frame);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", onContextMenu);
+      canvas.removeEventListener("keydown", onKeyDown);
+      canvas.removeEventListener("keyup", onKeyUp);
+      canvas.removeEventListener("blur", onBlur);
+      help.remove();
+      status.remove();
+      takeButton.remove();
+    },
+  };
+}

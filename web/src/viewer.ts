@@ -1,5 +1,7 @@
 import { drawStreamFrame, showsWholePicture, type StreamView } from "./view";
 import { attachRemoteInput } from "./input";
+import { Bridge } from "./bridge";
+import { attachDesktopControl } from "./desktop";
 import { sessionInit, type SourcePose, startXr, type XrStats, xrSupported } from "./xr";
 import { connectReceiver, createReceiverStats } from "./receiver";
 const canvas = document.querySelector<HTMLCanvasElement>("#video")!;
@@ -105,6 +107,20 @@ async function main() {
     viewSelect.remove();
   }
   updateView();
+  // One bridge connection for the page: the 2D controller drives SteamVR while no WebXR session
+  // does. A served HTTPS page finds the bridge on its own origin (`deno task lab` mounts it at
+  // /xr); `?xr=URL` points elsewhere; `?xr=` alone runs without one.
+  const bridgeUrl = options.has("xr")
+    ? options.get("xr") || undefined
+    : location.protocol === "https:"
+    ? `wss://${location.host}/xr`
+    : undefined;
+  const bridge = bridgeUrl && sideBySide ? new Bridge(bridgeUrl) : undefined;
+  // `?input=` (PetPlay's own pointer input) and the 2D controller both own the canvas pointer.
+  const desktop = bridge && !inputAddress
+    ? attachDesktopControl(canvas, bridge, () => view, () => !xrActive)
+    : undefined;
+  (window as any).petplayDesktop = desktop?.state;
   let animation = 0, stopped = false;
   function present(now: number) {
     if (stopped) return;
@@ -201,13 +217,7 @@ async function main() {
           poseFor: (timestamp) => poses.get(timestamp),
           warp: options.get("warp") !== "0",
           stats: stats.xr,
-          // A served HTTPS page finds the pose bridge on its own origin (`deno task lab` mounts it
-          // at /xr). `?xr=URL` points elsewhere; `?xr=` alone runs without one.
-          bridge: options.has("xr")
-            ? options.get("xr") || undefined
-            : location.protocol === "https:"
-            ? `wss://${location.host}/xr`
-            : undefined,
+          bridge,
           angularVelocity: options.has("xrAngular"),
           status: (text) => status.textContent = text,
           onEnd: () => {
@@ -259,6 +269,8 @@ async function main() {
     endXr?.();
     poseTrack.close();
     closeInput?.();
+    desktop?.close();
+    bridge?.close();
     cancelAnimationFrame(animation);
   }
 }

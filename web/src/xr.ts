@@ -1,7 +1,7 @@
 /**
  * WebXR shell for a side-by-side stereo stream. It owns everything that must survive code
- * changes: the immersive session, WebGL context, layer, bridge socket, picture texture and the
- * pose sequence. Drawing and uplink live in the presenter (presenter.ts → /presenter.js),
+ * changes: the immersive session, WebGL context, layer and picture texture. The bridge socket and
+ * pose sequence belong to the page (bridge.ts), shared with the 2D controller. Drawing and uplink live in the presenter (presenter.ts → /presenter.js),
  * which the shell imports at start and swaps in place whenever `/build` changes, without
  * ending the session. A presenter that throws within its first frames is replaced by the
  * previous one, so a bad build cannot black out the headset.
@@ -73,45 +73,29 @@ export async function startXr(options: XrOptions, granted?: XRSession): Promise<
     ], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]
   ) gl.texParameteri(gl.TEXTURE_2D, k, v);
 
-  // Until the bridge says otherwise, assume the driver's default 90-degree eyes.
+  // The sequence, eye tangents and readiness belong to the page's bridge (bridge.ts), which
+  // outlives this session; without one, assume the driver's default 90-degree eyes.
+  const bridge = options.bridge;
+  let ownSequence = 0;
   const shared: XrShared = {
-    sequence: 0,
+    get sequence() {
+      return bridge ? bridge.sequence : ownSequence;
+    },
+    set sequence(value: number) {
+      if (bridge) bridge.sequence = value;
+      else ownSequence = value;
+    },
     sentAt: new Map(),
     viewsSent: false,
     hasPicture: false,
-    fov: { left: 1, right: 1, up: 1, down: 1 },
-    bridgeReady: false,
+    get fov(): SourceFov {
+      return bridge?.fov ?? { left: 1, right: 1, up: 1, down: 1 };
+    },
+    get bridgeReady() {
+      return bridge?.ready ?? false;
+    },
   };
-  let socket: WebSocket | undefined;
-  if (options.bridge) {
-    const url = new URL(options.bridge, location.href);
-    if (url.protocol !== "ws:" && url.protocol !== "wss:") {
-      throw Error("XR bridge URL must use WebSocket");
-    }
-    socket = new WebSocket(url);
-    socket.onmessage = (event) => {
-      const hello = JSON.parse(event.data);
-      if (hello?.version !== 1 || hello.type !== "xr-bridge") return socket!.close();
-      const t = hello.source?.fovTan as SourceFov | undefined;
-      if (
-        [t?.left, t?.right, t?.up, t?.down].every((n) =>
-          typeof n === "number" && n > 0.05 && n < 10
-        )
-      ) shared.fov = t!;
-      shared.bridgeReady = true;
-    };
-    socket.onclose = () => {
-      shared.bridgeReady = false;
-      options.status("XR · bridge disconnected");
-    };
-  }
-  const send = (message: unknown) => {
-    // Poses are latest-wins: skip a frame rather than queue latency behind a slow link.
-    if (
-      socket && shared.bridgeReady && socket.readyState === WebSocket.OPEN &&
-      socket.bufferedAmount < 8192
-    ) socket.send(JSON.stringify(message));
-  };
+  const send = (message: unknown) => bridge?.send(message);
   const context: XrContext = { gl, session, layer, space, rates, texture, options, shared, send };
   const stats = options.stats;
   const failed = (what: string, error: unknown) => {
@@ -174,14 +158,11 @@ export async function startXr(options: XrOptions, granted?: XRSession): Promise<
   }, 1000);
 
   let ended = false;
-  const heartbeat = setInterval(() => send({ type: "heartbeat" }), 2000);
   session.addEventListener("end", () => {
     ended = true;
     clearInterval(poll);
-    clearInterval(heartbeat);
     fallback?.dispose();
     presenter.dispose();
-    socket?.close();
     options.onEnd();
   });
   return () => {

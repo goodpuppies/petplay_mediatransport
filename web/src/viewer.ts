@@ -201,7 +201,13 @@ async function main() {
           poseFor: (timestamp) => poses.get(timestamp),
           warp: options.get("warp") !== "0",
           stats: stats.xr,
-          bridge: options.get("xr") ?? undefined,
+          // A served HTTPS page finds the pose bridge on its own origin (`deno task lab` mounts it
+          // at /xr). `?xr=URL` points elsewhere; `?xr=` alone runs without one.
+          bridge: options.has("xr")
+            ? options.get("xr") || undefined
+            : location.protocol === "https:"
+            ? `wss://${location.host}/xr`
+            : undefined,
           angularVelocity: options.has("xrAngular"),
           status: (text) => status.textContent = text,
           onEnd: () => {

@@ -12,6 +12,11 @@ import type { SourceFov } from "./xrTypes";
 /** Column-major 4×4 device-from-tip transform per hand, as SteamVR reports it. */
 export type BridgeAim = { left?: number[]; right?: number[] };
 export type BridgeState = "connecting" | "ready" | "taken-over" | "offline";
+/**
+ * What the keys drive (the bridge decides): `vrchat` while VRChat has the scene and the SteamVR
+ * dashboard is closed, else `steamvr`.
+ */
+export type BridgeMode = { mode: "steamvr" | "vrchat"; app: string | null; dashboard: boolean };
 
 export class Bridge {
   /** Last sequence sent; every `xr-frame` takes the next one. */
@@ -21,6 +26,7 @@ export class Bridge {
   fov: SourceFov = { left: 1, right: 1, up: 1, down: 1 };
   ipd = 0.063;
   aim: BridgeAim = {};
+  mode: BridgeMode = { mode: "steamvr", app: null, dashboard: false };
   /** One eye's half of the streamed picture, in pixels. */
   eyeSize: [number, number] = [960, 1080];
   /** Connection state changed. */
@@ -113,8 +119,18 @@ export class Bridge {
         this.onEyes?.();
         return;
       }
-      if (message.type !== "xr-bridge") return socket.close();
+      if (message.type === "xr-bridge-mode") {
+        this.mode = {
+          mode: message.mode === "vrchat" ? "vrchat" : "steamvr",
+          app: typeof message.app === "string" ? message.app : null,
+          dashboard: message.dashboard === true,
+        };
+        return;
+      }
+      // Newer bridges may say more; only a bad hello ends the connection.
+      if (message.type !== "xr-bridge") return;
       this.applySource(message.source);
+      this.mode = { mode: "steamvr", app: null, dashboard: false };
       this.aim = {};
       for (const hand of ["left", "right"] as const) {
         const m = message.aim?.[hand];

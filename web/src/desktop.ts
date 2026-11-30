@@ -12,9 +12,15 @@
  * The controller models are hidden while 2D drives the hands (the right one would sit in front
  * of the eye) and shown again for WebXR or when the page disconnects.
  *
- * Mouse: point; left button trigger; right-drag look; wheel stick (Shift: sideways).
+ * Mouse: point; left button trigger (Alt: grip, to grab); right-drag look; wheel stick
+ * (Shift: sideways).
  * Keys (canvas focused): WASD move, Q/E down/up, G grip, Z/X A/B (with Shift: left X/Y),
  * C stick click, M system (SteamVR dashboard), arrows left stick.
+ *
+ * While VRChat has the scene and the dashboard is closed (the bridge's `vrchat` mode), the keys
+ * play VRChat through its Touch bindings instead of moving the head: WASD the left stick (walk;
+ * Shift: slower), Q/E the right stick (turn), Space right A (jump), R left Y (VRChat's menu: tap
+ * for the quick menu, hold for the radial). Opening the dashboard gives the keys back to SteamVR.
  */
 import type { Bridge } from "./bridge";
 import type { StreamView } from "./view";
@@ -89,6 +95,8 @@ function tipOffset(m: number[] | undefined): { position: Vec3; rotation: Quat } 
 
 /** tan of half the 2D view's horizontal field of view: 1 is 90°. */
 const HORIZONTAL_TANGENT = 1;
+/** The left stick's deflection for WASD with Shift held in VRChat mode: a slow walk. */
+const SLOW_STICK = 0.35;
 /** How far in front of the eye the tip sits on the cursor ray (m). */
 const TIP_DISTANCE = 0.12;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
@@ -129,7 +137,7 @@ export function createDesktopControl(
     : { position: [0, 1.6, 0] as Vec3, yaw: 0, pitch: 0 };
   // Cursor in canvas coordinates (0..1); straight ahead until the mouse arrives.
   let cursor: [number, number] = previous?.cursor ?? [0.5, 0.5];
-  let looking = false, trigger = false;
+  let looking = false, trigger = false, grip = false;
   let wheel: [number, number] = [0, 0], wheelUntil = 0;
   const keys = new Set<string>();
   const state: Record<string, unknown> = {};
@@ -139,9 +147,10 @@ export function createDesktopControl(
   canvas.style.cursor = "crosshair";
   const help = document.createElement("p");
   help.textContent =
-    "2D control: point with the mouse · click trigger · right-drag look · wheel stick · " +
-    "WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · C stick click · " +
-    "M dashboard · arrows left stick";
+    "2D control: point with the mouse · click trigger · Alt+click grab · right-drag look · " +
+    "wheel stick · WASD move, Q/E down/up · G grip · Z/X A/B (Shift: left X/Y) · " +
+    "C stick click · M dashboard · arrows left stick · in VRChat: WASD walk (Shift slower), " +
+    "Q/E turn, Space jump, R menu";
   canvas.after(help);
   const status = document.createElement("span");
   const takeButton = document.createElement("button");
@@ -150,7 +159,7 @@ export function createDesktopControl(
   document.querySelector("header")?.append(status, takeButton);
   const showState = () => {
     status.textContent = {
-      ready: " · 2D control",
+      ready: bridge.mode.mode === "vrchat" ? " · 2D control · VRChat" : " · 2D control",
       connecting: " · 2D control connecting",
       "taken-over": " · Controlled from another browser",
       offline: " · No control",
@@ -178,7 +187,9 @@ export function createDesktopControl(
     canvas.focus();
     if (event.button === 0) {
       setCursor(event);
-      trigger = true;
+      // Alt+click grabs (grip) instead of pulling the trigger.
+      if (event.altKey) grip = true;
+      else trigger = true;
       canvas.setPointerCapture(event.pointerId);
     } else if (event.button === 2) {
       looking = true;
@@ -196,7 +207,7 @@ export function createDesktopControl(
     } else if (!looking) setCursor(event);
   };
   const onPointerUp = (event: PointerEvent) => {
-    if (event.button === 0) trigger = false;
+    if (event.button === 0) trigger = grip = false;
     if (event.button === 2) {
       looking = false;
       if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -210,6 +221,8 @@ export function createDesktopControl(
   };
   const onContextMenu = (event: Event) => event.preventDefault();
   const onKeyDown = (event: KeyboardEvent) => {
+    // Alt alone would toggle the browser's menu bar; it is the grab modifier here.
+    if (event.key === "Alt") event.preventDefault();
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     keys.add(event.code);
     event.preventDefault();
@@ -217,7 +230,7 @@ export function createDesktopControl(
   const onKeyUp = (event: KeyboardEvent) => keys.delete(event.code);
   const onBlur = () => {
     keys.clear();
-    trigger = false;
+    trigger = grip = false;
   };
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
@@ -267,7 +280,7 @@ export function createDesktopControl(
   }
 
   let last = performance.now();
-  let frame = 0;
+  let frame = 0, shownVrchat = false;
   const tick = (now: number) => {
     frame = requestAnimationFrame(tick);
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -297,7 +310,16 @@ export function createDesktopControl(
     const yawRotation = qAxis([0, 1, 0], head.yaw);
     const rotation = qMul(yawRotation, qAxis([1, 0, 0], head.pitch));
     const axis = (plus: string, minus: string) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 0);
-    const move: Vec3 = [axis("KeyD", "KeyA"), axis("KeyE", "KeyQ"), -axis("KeyW", "KeyS")];
+    const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
+    const vrchat = bridge.mode.mode === "vrchat";
+    if (vrchat !== shownVrchat) {
+      shownVrchat = vrchat;
+      showState();
+    }
+    // VRChat mode: WASD and Q/E are sticks for VRChat; the head stays put.
+    const move: Vec3 = vrchat
+      ? [0, 0, 0]
+      : [axis("KeyD", "KeyA"), axis("KeyE", "KeyQ"), -axis("KeyW", "KeyS")];
     if (move.some((c) => c !== 0)) {
       const horizontal = qRotate(yawRotation, [move[0], 0, move[2]]);
       head.position = add(
@@ -323,27 +345,38 @@ export function createDesktopControl(
       leftDirection,
       qRotate(yawRotation, [0, 1, 0]),
     );
-    const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
-    const stick = now < wheelUntil ? wheel : [0, 0] as [number, number];
+    const wheelStick = now < wheelUntil ? wheel : [0, 0] as [number, number];
+    // Q/E turn in VRChat (its right stick rotates); the wheel still scrolls.
+    const turn = vrchat ? axis("KeyE", "KeyQ") : 0;
     const rightInput: HandInput = {
       trigger: trigger ? 1 : 0,
-      grip: keys.has("KeyG") ? 1 : 0,
-      joystick: stick,
+      grip: grip || keys.has("KeyG") ? 1 : 0,
+      joystick: turn ? [turn, 0] : wheelStick,
       joystickClick: keys.has("KeyC"),
       system: false,
-      a: keys.has("KeyZ") && !shift,
+      a: (keys.has("KeyZ") && !shift) || (vrchat && keys.has("Space")),
       b: keys.has("KeyX") && !shift,
     };
+    let walk: [number, number] = [axis("ArrowRight", "ArrowLeft"), axis("ArrowUp", "ArrowDown")];
+    if (vrchat) {
+      const keysWalk: [number, number] = [axis("KeyD", "KeyA"), axis("KeyW", "KeyS")];
+      const length = Math.hypot(...keysWalk);
+      if (length > 0) {
+        const k = (shift ? SLOW_STICK : 1) / length;
+        walk = [keysWalk[0] * k, keysWalk[1] * k];
+      }
+    }
     const leftInput: HandInput = {
       trigger: 0,
       grip: 0,
-      joystick: [axis("ArrowRight", "ArrowLeft"), axis("ArrowUp", "ArrowDown")],
+      joystick: walk,
       joystickClick: false,
       // The left menu button is SteamVR's dashboard on Touch (the right one is reserved),
       // as in the headset presenter.
       system: keys.has("KeyM"),
       a: keys.has("KeyZ") && shift,
-      b: keys.has("KeyX") && shift,
+      // Left Y: VRChat's menu (tap: quick menu, hold: radial).
+      b: (keys.has("KeyX") && shift) || (vrchat && keys.has("KeyR")),
     };
     bridge.send({
       version: 1,

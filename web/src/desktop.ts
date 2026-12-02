@@ -12,7 +12,7 @@
  * The controller models are hidden while 2D drives the hands (the right one would sit in front
  * of the eye) and shown again for WebXR or when the page disconnects.
  *
- * Mouse: point; left button trigger (Alt: grip, to grab); right-drag look; wheel stick
+ * Mouse: point; left button trigger (Alt: grip, to grab); right-click desktop or right-drag outside displays to look; wheel stick
  * (Shift: sideways).
  * Keys (canvas focused): WASD move, Q/E down/up, G grip, Z/X A/B (with Shift: left X/Y),
  * C stick click, M system (SteamVR dashboard), arrows left stick.
@@ -186,6 +186,8 @@ export function createDesktopControl(
   // Cursor in canvas coordinates (0..1); straight ahead until the mouse arrives.
   let cursor: [number, number] = previous?.cursor ?? [0.5, 0.5];
   let looking = false, trigger = false, grip = false;
+  let m2Hand: Hand | null = null;
+  let m2Gesture = 0;
   let aimHand: Hand = previous?.aimHand ?? "right";
   /** When R went down (VRChat mode), and the mouse travel since the radial opened. */
   let menuPressedAt: number | null = null;
@@ -288,8 +290,20 @@ export function createDesktopControl(
       else trigger = true;
       canvas.setPointerCapture(event.pointerId);
     } else if (event.button === 2) {
-      looking = true;
-      void canvas.requestPointerLock?.();
+      if (m2Hand != null) return;
+      setCursor(event);
+      m2Hand = aimHand;
+      const gesture = ++m2Gesture;
+      canvas.setPointerCapture(event.pointerId);
+      void bridge.desktopM2(aimHand, true).then((handled) => {
+        if (handled || gesture !== m2Gesture || m2Hand == null) return;
+        // Free look gives the keys back immediately, without waiting for the focus poll.
+        releaseTyped();
+        bridge.keyboardDisplay = null;
+        bridge.onKeyboard?.();
+        looking = true;
+        void canvas.requestPointerLock?.()?.catch(() => { looking = false; });
+      });
     }
     event.preventDefault();
   };
@@ -312,6 +326,9 @@ export function createDesktopControl(
   const onPointerUp = (event: PointerEvent) => {
     if (event.button === 0) trigger = grip = radialTrigger = false;
     if (event.button === 2) {
+      if (m2Hand != null) void bridge.desktopM2(m2Hand, false);
+      m2Hand = null;
+      ++m2Gesture;
       looking = false;
       if (document.pointerLockElement === canvas) document.exitPointerLock();
     }
@@ -374,6 +391,11 @@ export function createDesktopControl(
     releaseTyped();
     keys.clear();
     trigger = grip = false;
+    if (m2Hand != null) void bridge.desktopM2(m2Hand, false);
+    m2Hand = null;
+    ++m2Gesture;
+    looking = false;
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
   };
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
@@ -592,6 +614,9 @@ export function createDesktopControl(
     snapshot: () => ({ head, cursor, modelsHidden, aimHand }),
     close() {
       cancelAnimationFrame(frame);
+      if (m2Hand != null) void bridge.desktopM2(m2Hand, false);
+      m2Hand = null;
+      ++m2Gesture;
       bridge.onChange = previousOnChange;
       bridge.onKeyboard = previousOnKeyboard;
       releaseTyped();

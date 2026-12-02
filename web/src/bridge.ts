@@ -40,6 +40,24 @@ export class Bridge {
   keyboardDisplay: string | null = null;
   /** `keyboardDisplay` changed. */
   onKeyboard?: () => void;
+  private m2Sequence = 0;
+  private readonly m2Requests = new Map<number, (handled: boolean) => void>();
+
+  /** Ask PetPlay at press time; hovering alone never gives a display the keyboard. */
+  desktopM2(hand: "left" | "right", down: boolean): Promise<boolean> {
+    if (!this.ready) return Promise.resolve(false);
+    const request = ++this.m2Sequence;
+    return new Promise((resolve) => {
+      this.m2Requests.set(request, resolve);
+      this.send({ version: 1, type: "desktop-m2", request, hand, down }, true);
+    });
+  }
+
+  private finishM2Requests(): void {
+    for (const resolve of this.m2Requests.values()) resolve(false);
+    this.m2Requests.clear();
+  }
+
   private socket?: WebSocket;
   private retry = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -83,6 +101,7 @@ export class Bridge {
   }
 
   close(): void {
+    this.finishM2Requests();
     clearInterval(this.heartbeat);
     clearTimeout(this.timer);
     this.state = "offline";
@@ -144,6 +163,11 @@ export class Bridge {
         this.applyAim(message.aim);
         return;
       }
+      if (message.type === "xr-bridge-m2") {
+        this.m2Requests.get(message.request)?.(message.handled === true);
+        this.m2Requests.delete(message.request);
+        return;
+      }
       if (message.type === "xr-bridge-keyboard") {
         this.keyboardDisplay = typeof message.display === "string" ? message.display : null;
         this.onKeyboard?.();
@@ -170,6 +194,7 @@ export class Bridge {
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
+      this.finishM2Requests();
       if (event.code === 4001) return this.set("taken-over");
       if (this.state === "offline") return;
       this.set("connecting");

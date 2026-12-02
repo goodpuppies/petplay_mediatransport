@@ -33,6 +33,13 @@ export class Bridge {
   onChange?: () => void;
   /** The synthetic eyes changed (`fov`, `ipd`). */
   onEyes?: () => void;
+  /**
+   * The PetPlay display that has the keyboard (clicked or scrolled last), or null: while set, the
+   * page's keys are typed into that display's desktop (`sendKey`).
+   */
+  keyboardDisplay: string | null = null;
+  /** `keyboardDisplay` changed. */
+  onKeyboard?: () => void;
   private socket?: WebSocket;
   private retry = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -56,6 +63,11 @@ export class Bridge {
    * Latest-wins: drops the message rather than queue latency behind a slow link, unless
    * `reliable` (a one-off state change, not a pose).
    */
+  /** A key (`KeyboardEvent.code`) for the desktop of `keyboardDisplay`. */
+  sendKey(code: string, down: boolean): void {
+    this.send({ version: 1, type: "desktop-key", code, down }, true);
+  }
+
   send(message: unknown, reliable = false): void {
     const socket = this.socket;
     if (
@@ -132,6 +144,11 @@ export class Bridge {
         this.applyAim(message.aim);
         return;
       }
+      if (message.type === "xr-bridge-keyboard") {
+        this.keyboardDisplay = typeof message.display === "string" ? message.display : null;
+        this.onKeyboard?.();
+        return;
+      }
       if (message.type === "xr-bridge-mode") {
         this.mode = {
           mode: message.mode === "vrchat" ? "vrchat" : "steamvr",
@@ -144,6 +161,7 @@ export class Bridge {
       if (message.type !== "xr-bridge") return;
       this.applySource(message.source);
       this.mode = { mode: "steamvr", app: null, dashboard: false };
+      this.keyboardDisplay = null;
       this.applyAim(message.aim);
       // A new connection starts the bridge's sequence check afresh.
       this.sequence = 0;

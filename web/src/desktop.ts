@@ -33,6 +33,10 @@
  * paste key; Shift+Enter posts it to the chatbox instead (OSC `/chatbox/input`). Tab or Esc
  * closes.
  *
+ * Clicking or scrolling a PetPlay display gives it the keyboard (PetPlay's own focus, reported by
+ * the bridge): every key, Tab and the modifiers included, is then typed into that display's
+ * desktop instead of moving the head or playing VRChat. A click anywhere else gives the keys back.
+ *
  * Holding R past a tap holds the menu button until VRChat opens the radial (it opens on the
  * release, `MENU_BUTTON_HOLD_MS`); while R stays held after that, the mouse drives that hand's
  * stick (moving away from where it was when the radial opened) and the left button its trigger:
@@ -246,6 +250,7 @@ export function createDesktopControl(
   const showState = () => {
     status.textContent = {
       ready: " · 2D control" + (bridge.mode.mode === "vrchat" ? " · VRChat" : "") +
+        (bridge.keyboardDisplay != null ? " · keys → desktop" : "") +
         (aimHand === "left" ? " · aiming left" : ""),
       connecting: " · 2D control connecting",
       "taken-over": " · Controlled from another browser",
@@ -318,7 +323,30 @@ export function createDesktopControl(
     wheelUntil = performance.now() + 120;
   };
   const onContextMenu = (event: Event) => event.preventDefault();
+  // Keys typed into a PetPlay display's desktop and not yet released there.
+  const typed = new Set<string>();
+  const releaseTyped = () => {
+    for (const code of typed) bridge.sendKey(code, false);
+    typed.clear();
+  };
+  const typingToDesktop = () => bridge.keyboardDisplay != null && bridge.state === "ready";
+  const previousOnKeyboard = bridge.onKeyboard;
+  bridge.onKeyboard = () => {
+    previousOnKeyboard?.();
+    if (typingToDesktop()) keys.clear(); // a held W must not keep walking
+    else releaseTyped();
+    showState();
+  };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (typingToDesktop()) {
+      // The browser keeps its own shortcuts it won't give up (Ctrl+W, Ctrl+T); all else goes.
+      event.preventDefault();
+      // The desktop repeats a held key itself.
+      if (event.repeat || typed.has(event.code)) return;
+      typed.add(event.code);
+      bridge.sendKey(event.code, true);
+      return;
+    }
     // Alt alone would toggle the browser's menu bar; it is the grab modifier here.
     if (event.key === "Alt") event.preventDefault();
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -334,8 +362,16 @@ export function createDesktopControl(
     keys.add(event.code);
     event.preventDefault();
   };
-  const onKeyUp = (event: KeyboardEvent) => keys.delete(event.code);
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (typed.delete(event.code)) {
+      bridge.sendKey(event.code, false);
+      event.preventDefault();
+      return;
+    }
+    keys.delete(event.code);
+  };
   const onBlur = () => {
+    releaseTyped();
     keys.clear();
     trigger = grip = false;
   };
@@ -557,6 +593,8 @@ export function createDesktopControl(
     close() {
       cancelAnimationFrame(frame);
       bridge.onChange = previousOnChange;
+      bridge.onKeyboard = previousOnKeyboard;
+      releaseTyped();
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);

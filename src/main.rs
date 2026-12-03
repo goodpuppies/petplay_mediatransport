@@ -16,6 +16,8 @@ mod link;
 #[cfg(feature = "iroh")]
 mod peer;
 mod publish;
+#[cfg(feature = "iroh")]
+mod tls;
 #[cfg(all(feature = "decode", target_os = "linux"))]
 mod receive;
 #[cfg(any(

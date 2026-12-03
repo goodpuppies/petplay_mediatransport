@@ -18,7 +18,7 @@ use moq_tokio::iroh::{
     web_transport_iroh::iroh::{
         EndpointAddr, EndpointId, RelayUrl, TransportAddr, Watcher,
         address_lookup::MemoryLookup,
-        endpoint::{TransportAddrUsage, default_relay_mode, presets},
+        endpoint::{TransportAddrUsage, default_relay_mode},
     },
 };
 use std::{
@@ -40,9 +40,9 @@ const MAX_RELAY_URL: usize = 512;
 /// `peer` seeds a known source's addresses, which replaces the discovery service a
 /// viewer would otherwise need. A source passes `None`: viewers come to it.
 pub async fn endpoint(peer: Option<EndpointAddr>) -> Result<Endpoint> {
-    // `Minimal` sets only the crypto provider, so no address is published or resolved.
-    // The relay mode is the one thing added back, for holepunch coordination.
-    let mut builder = Endpoint::builder(presets::Minimal).relay_mode(default_relay_mode());
+    // `endpoint_builder` sets the hybrid PQ crypto provider and leaves address publication/lookup
+    // off. The relay mode is the one thing added back, for holepunch coordination.
+    let mut builder = crate::tls::endpoint_builder().relay_mode(default_relay_mode());
     if let Some(addr) = peer {
         let lookup = MemoryLookup::new();
         lookup.add_endpoint_info(addr);
@@ -256,7 +256,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let endpoint = Endpoint::builder(presets::Minimal)
+            let endpoint = crate::tls::endpoint_builder()
                 .clear_relay_transports()
                 .clear_address_lookup()
                 .bind_addr("127.0.0.1:0".parse::<SocketAddr>().unwrap())

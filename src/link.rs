@@ -27,8 +27,8 @@
 //! - `{"ev":"direct_ready","req":N,"id":…,"relay":…|null,"addrs":[…]}`
 //! - `{"ev":"path","conn":N,"path":"direct"|"relay","remote":…,"rtt_ms":N,"open":[…]}` when a
 //!   connection's selected network path changes (and once it has one)
-//! - `{"ev":"connected","req":N,"conn":C,"peer":…,"tier":"discovery"|"direct"}` / `{"ev":"failed","req":N,"error":…}`
-//! - `{"ev":"incoming","conn":C,"peer":…,"tier":"discovery"|"direct"}`
+//! - `{"ev":"connected","req":N,"conn":C,"peer":…,"tier":"discovery"|"direct","channel_binding":…,"kex":…}` / `{"ev":"failed","req":N,"error":…}`
+//! - `{"ev":"incoming","conn":C,"peer":…,"tier":"discovery"|"direct","channel_binding":…,"kex":…}`
 //! - `{"ev":"data","conn":C,"data":"…"}`
 //! - `{"ev":"closed","conn":C,"reason":…}`
 //!
@@ -46,7 +46,7 @@ use anyhow::{Context, Result, bail};
 use moq_tokio::iroh::web_transport_iroh::iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr, Watcher,
     address_lookup::MemoryLookup,
-    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, RelayMode, default_relay_mode, presets},
+    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, RelayMode, default_relay_mode},
 };
 use serde_json::{Value, json};
 use std::{
@@ -140,7 +140,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
 async fn serve(local: bool, relay: Option<RelayUrl>) -> Result<()> {
     let lookup = MemoryLookup::new();
     let builder = if local {
-        Endpoint::builder(presets::Minimal)
+        crate::tls::endpoint_builder()
             .clear_relay_transports()
             .clear_address_lookup()
             .bind_addr("127.0.0.1:0".parse::<SocketAddr>()?)?
@@ -148,7 +148,7 @@ async fn serve(local: bool, relay: Option<RelayUrl>) -> Result<()> {
         // Discovery endpoint is strictly relay-only (`clear_ip_transports`): it binds no UDP
         // socket and has zero direct IP candidates, preventing iroh#3535 IP leaks to untrusted
         // peers on the topic server. Trusted peers upgrade to the lazy direct endpoint.
-        Endpoint::builder(presets::Minimal)
+        crate::tls::endpoint_builder()
             .clear_ip_transports()
             .relay_mode(match relay.clone() {
                 Some(url) => RelayMode::custom([url]),
@@ -258,14 +258,14 @@ async fn ensure_direct(state: &Arc<State>) -> Result<Arc<DirectNode>> {
         allowed: state.allowed_direct.clone(),
     };
     let builder = if state.local {
-        Endpoint::builder(presets::Minimal)
+        crate::tls::endpoint_builder()
             .clear_relay_transports()
             .clear_address_lookup()
             .bind_addr("127.0.0.1:0".parse::<SocketAddr>()?)?
     } else {
         // Direct P2P endpoint: keeps IP transports enabled for holepunching, guarded by
         // `DirectAllowlistHook` and never published to the topic server.
-        let builder = Endpoint::builder(presets::Minimal).relay_mode(match state.relay.clone() {
+        let builder = crate::tls::endpoint_builder().relay_mode(match state.relay.clone() {
             Some(url) => RelayMode::custom([url]),
             None => default_relay_mode(),
         });
@@ -430,6 +430,9 @@ async fn connect(state: &Arc<State>, endpoint: &Value, req: Value, tier: &'stati
     };
     let (send, recv) = connection.open_bi().await?;
     let peer = peer_id.to_string();
+    let channel_binding = crate::tls::channel_binding(&connection)?;
+    let kex = crate::tls::negotiated_kex_name(&connection);
+    let pq_auth = crate::tls::transport_pq_authenticated();
     Ok(start_conn(
         state,
         connection,
@@ -437,7 +440,16 @@ async fn connect(state: &Arc<State>, endpoint: &Value, req: Value, tier: &'stati
         tier,
         send,
         recv,
-        |conn| json!({ "ev": "connected", "req": req, "conn": conn, "peer": peer, "tier": tier }),
+        |conn| json!({
+            "ev": "connected",
+            "req": req,
+            "conn": conn,
+            "peer": peer,
+            "tier": tier,
+            "channel_binding": channel_binding,
+            "kex": kex,
+            "pq_auth": pq_auth,
+        }),
     ))
 }
 
@@ -454,6 +466,16 @@ async fn accept_loop(state: Arc<State>, endpoint: Endpoint, tier: &'static str) 
                 Ok((connection, send, recv)) => {
                     let peer_id = connection.remote_id();
                     let peer = peer_id.to_string();
+                    let channel_binding = match crate::tls::channel_binding(&connection) {
+                        Ok(cb) => cb,
+                        Err(error) => {
+                            eprintln!("[link] incoming ({tier}) channel binding failed: {error:#}");
+                            connection.close(1u32.into(), b"channel binding failed");
+                            return;
+                        }
+                    };
+                    let kex = crate::tls::negotiated_kex_name(&connection);
+                    let pq_auth = crate::tls::transport_pq_authenticated();
                     start_conn(
                         &state,
                         connection,
@@ -461,7 +483,15 @@ async fn accept_loop(state: Arc<State>, endpoint: Endpoint, tier: &'static str) 
                         tier,
                         send,
                         recv,
-                        |conn| json!({ "ev": "incoming", "conn": conn, "peer": peer, "tier": tier }),
+                        |conn| json!({
+                            "ev": "incoming",
+                            "conn": conn,
+                            "peer": peer,
+                            "tier": tier,
+                            "channel_binding": channel_binding,
+                            "kex": kex,
+                            "pq_auth": pq_auth,
+                        }),
                     );
                 }
                 Err(error) => eprintln!("[link] incoming ({tier}) connection failed: {error:#}"),

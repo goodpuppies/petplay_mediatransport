@@ -308,9 +308,8 @@ fn serve_inner(
 }
 #[cfg(feature = "iroh")]
 pub async fn local_endpoint() -> Result<moq_tokio::iroh::Endpoint> {
-    use moq_tokio::iroh::{Endpoint, web_transport_iroh::iroh::endpoint::presets};
     // Explicit loopback-only transport: no public relays, address publication or DNS.
-    Ok(Endpoint::builder(presets::Minimal)
+    Ok(crate::tls::endpoint_builder()
         .clear_address_lookup()
         .clear_relay_transports()
         .clear_ip_transports()

@@ -141,12 +141,16 @@ const MENU_VIEW_PITCH = Math.PI / 4;
 const MENU_VIEW_TURN = { yaw: -23, pitch: 30, roll: -13 };
 const DEG = Math.PI / 180;
 /**
- * How far in front of the eye the aiming tip sits on the cursor ray (m). Anywhere on that ray
- * keeps the laser on the cursor pixel at every depth; at arm's length the controller and the
- * avatar's hand are small and pivot around the camera instead of filling the view.
+ * How far in front of the eye the aiming controller sits on the cursor ray (m): at arm's length
+ * the controller and the avatar's hand are small and pivot around the camera instead of filling
+ * the view. Its tip, where the laser starts, is wherever the model puts it on that ray (anywhere
+ * on it keeps the laser on the cursor pixel at every depth): the 2D model's tip is back near the
+ * eye, so a window closer than the controller is still in front of the laser.
  */
-const TIP_DISTANCE = 0.4;
+const CONTROLLER_DISTANCE = 0.4;
 const LOOK_RADIANS_PER_PIXEL = 0.0025;
+/** How long one wheel notch holds the stick (ms); see `onWheel`. */
+const WHEEL_NOTCH_MS = 60;
 const MOVE_METRES_PER_SECOND = 1.2;
 
 /** What the page hands this module: it lives in the page shell and outlives every swap. */
@@ -337,7 +341,10 @@ export function createDesktopControl(
     event.preventDefault();
     const step = -Math.sign(event.deltaY) * 0.8;
     wheel = event.shiftKey ? [-step, 0] : [0, step];
-    wheelUntil = performance.now() + 120;
+    // A notch holds the stick this long. PetPlay scrolls a display 60 clicks/s and pushes a held
+    // window 2 m/s at full stick, so 60 ms at 0.8 is about 3 desktop clicks or 10 cm a notch
+    // (120 ms made it 6 clicks, twice what a mouse wheel notch feels like).
+    wheelUntil = performance.now() + WHEEL_NOTCH_MS;
   };
   const onContextMenu = (event: Event) => event.preventDefault();
   // Keys typed into a PetPlay display's desktop and not yet released there.
@@ -449,6 +456,17 @@ export function createDesktopControl(
     };
   }
 
+  /**
+   * How far along the cursor ray to put `hand`'s tip so the controller itself sits
+   * {@link CONTROLLER_DISTANCE} out: the tip's offset from the controller, measured along its
+   * own aim (−z), is how far ahead of the controller it is.
+   */
+  function tipDistance(hand: Hand): number {
+    const tip = tipOffset(bridge.aim[hand]);
+    const ahead = -qRotate(qConj(tip.rotation), tip.position)[2];
+    return CONTROLLER_DISTANCE + ahead;
+  }
+
   let last = performance.now();
   let frame = 0, shownVrchat = false;
   const tick = (now: number) => {
@@ -520,7 +538,7 @@ export function createDesktopControl(
     const poses = {} as Record<Hand, { position: Vec3; rotation: Quat }>;
     poses[aimHand] = handPose(
       aimHand,
-      add(ray.origin, scale(ray.direction, TIP_DISTANCE)),
+      add(ray.origin, scale(ray.direction, tipDistance(aimHand))),
       ray.direction,
       up,
     );

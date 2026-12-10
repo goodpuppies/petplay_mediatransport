@@ -161,6 +161,11 @@ export type DesktopContext = {
   getView(): StreamView;
   /** False while a WebXR session drives the devices. */
   active(): boolean;
+  /**
+   * Opens the page's own text field for VRChat (its server-rendered UI) instead of this module's;
+   * false when there is none.
+   */
+  openText?(): boolean;
 };
 /** State carried into the next build of this module (hot swap). */
 export type DesktopSnapshot = {
@@ -181,7 +186,7 @@ export type DesktopControl = {
  * (hot.ts): `previous` is the outgoing build's snapshot, so the view doesn't jump.
  */
 export function createDesktopControl(
-  { canvas, bridge, getView, active }: DesktopContext,
+  { canvas, bridge, getView, active, openText }: DesktopContext,
   previous?: DesktopSnapshot,
 ): DesktopControl {
   const head = previous
@@ -243,8 +248,9 @@ export function createDesktopControl(
   Object.assign(chat.style, { bottom: "12px", width: "min(900px, calc(100vw - 32px))", font: "16px sans-serif" });
   canvas.after(chat);
   const openChat = () => {
-    chat.hidden = false;
     keys.clear();
+    if (openText?.()) return;
+    chat.hidden = false;
     chat.focus();
   };
   const closeChat = () => {
@@ -280,6 +286,9 @@ export function createDesktopControl(
       "taken-over": " · Controlled from another browser",
       offline: " · No control",
     }[bridge.state];
+    // For the page's UI.
+    state.control = status.textContent.replace(/^ · /, "");
+    state.takenOver = bridge.state === "taken-over";
     takeButton.hidden = bridge.state !== "taken-over";
   };
   // What the driver was last asked to show; a new connection starts from the driver's default.

@@ -5,6 +5,27 @@ import type * as Desktop from "./desktop";
 import { hotModule, watchPageBuild } from "./hot";
 import { sessionInit, type SourcePose, startXr, type XrStats, xrSupported } from "./xr";
 import { connectReceiver, createReceiverStats } from "./receiver";
+/**
+ * The page's UI drawn by the lab's UI server (PetPlay's `labui/`), loaded from `/ui/overlay.js`
+ * when the page has a bridge. It replaces the DOM header while it is connected; these are the
+ * parts of its contract (`labui/protocol.ts`) the page implements.
+ */
+type XrMode = "vr" | "ar";
+type PageAction =
+  | { type: "view"; view: StreamView }
+  | { type: "fullscreen" }
+  | { type: "xr"; mode: XrMode }
+  | { type: "takeControl" }
+  | { type: "text"; text: string; to: "clipboard" | "chatbox" };
+type Overlay = { openText(): boolean; detach(): void };
+type OverlayModule = {
+  attach(host: {
+    state(): unknown;
+    act(action: PageAction): void;
+    showChrome(show: boolean): void;
+    reload(build: string): void;
+  }): Overlay;
+};
 const canvas = document.querySelector<HTMLCanvasElement>("#video")!;
 const context = canvas.getContext("2d", { alpha: false })!;
 const requestedView = new URLSearchParams(location.search).get("view");
@@ -36,10 +57,11 @@ Object.assign(canvas.style, {
 });
 const fullscreenButton = document.createElement("button");
 fullscreenButton.textContent = "Fullscreen";
-fullscreenButton.onclick = () => {
+const toggleFullscreen = () => {
   if (document.fullscreenElement) void document.exitFullscreen();
   else void document.documentElement.requestFullscreen().then(() => canvas.focus());
 };
+fullscreenButton.onclick = toggleFullscreen;
 document.addEventListener("fullscreenchange", () => {
   fullscreenButton.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
 });
@@ -129,6 +151,15 @@ async function main() {
     ? `wss://${location.host}/xr`
     : undefined;
   const bridge = bridgeUrl && sideBySide ? new Bridge(bridgeUrl) : undefined;
+  let overlay: Overlay | undefined;
+  /** WebXR as the UI sees it; filled in below for a side-by-side source. */
+  const xrPage = {
+    vr: false,
+    ar: false,
+    active: null as XrMode | null,
+    starting: false,
+    toggle: (_mode: XrMode) => {},
+  };
   // `?input=` (PetPlay's own pointer input) and the 2D controller both own the canvas pointer.
   // Hot-swapped on every rebuild (hot.ts); the rest of this page reloads itself instead.
   const desktopContext: Desktop.DesktopContext = {
@@ -136,6 +167,7 @@ async function main() {
     bridge: bridge!,
     getView: () => view,
     active: () => !xrActive,
+    openText: () => overlay?.openText() ?? false,
   };
   const desktop = bridge && !inputAddress
     ? await hotModule<typeof Desktop, Desktop.DesktopSnapshot, Desktop.DesktopControl>(
@@ -221,6 +253,8 @@ async function main() {
     let starting = false;
     const label = (mode: Mode) => mode === "immersive-ar" ? "AR" : "VR";
     const updateButtons = () => {
+      xrPage.active = activeMode === null ? null : activeMode === "immersive-ar" ? "ar" : "vr";
+      xrPage.starting = starting;
       for (const [mode, button] of buttons) {
         button.textContent = `${activeMode === mode ? "Exit" : "Enter"} ${label(mode)}`;
         button.disabled = starting || (activeMode !== null && activeMode !== mode);
@@ -286,9 +320,60 @@ async function main() {
       };
       document.querySelector("header")?.append(button);
     }
+    [xrPage.vr, xrPage.ar] = support;
+    xrPage.toggle = (mode) => {
+      const xrMode: Mode = mode === "ar" ? "immersive-ar" : "immersive-vr";
+      if (activeMode === xrMode) endXr?.();
+      else if (support[modes.indexOf(xrMode)]) void enter(xrMode);
+    };
     updateButtons();
     offer();
   }
+  const host: Parameters<OverlayModule["attach"]>[0] = {
+    state: () => ({
+      status: statusText.textContent ?? "",
+      live: statusText.textContent?.startsWith("Live") ?? false,
+      view,
+      views: sideBySide ? ["right", "left", "stereo"] : [],
+      xr: { vr: xrPage.vr, ar: xrPage.ar, active: xrPage.active, starting: xrPage.starting },
+      control: String(desktop?.current.state.control ?? ""),
+      takenOver: desktop?.current.state.takenOver === true,
+      fullscreen: document.fullscreenElement != null,
+    }),
+    act(action) {
+      if (action.type === "view") {
+        if (!sideBySide) return;
+        view = action.view;
+        viewSelect.value = view;
+        updateView();
+      } else if (action.type === "fullscreen") toggleFullscreen();
+      else if (action.type === "xr") xrPage.toggle(action.mode);
+      else if (action.type === "takeControl") bridge?.takeControl();
+      else if (action.type === "text") {
+        bridge?.send({ version: 1, type: "vrchat-text", text: action.text, to: action.to }, true);
+      }
+    },
+    showChrome(show) {
+      if (show) delete document.body.dataset.overlay;
+      else document.body.dataset.overlay = "";
+    },
+    reload(build) {
+      overlay?.detach();
+      overlay = undefined;
+      void loadOverlay(build);
+    },
+  };
+  // `?ui=0` keeps the page's own header; `?ui=1` loads the UI without a bridge (a view-only page).
+  const loadOverlay = async (build?: string) => {
+    const url = `/ui/overlay.js${build ? `?v=${build}` : ""}`;
+    try {
+      const module = await import(url) as OverlayModule;
+      if (!stopped) overlay = module.attach(host);
+    } catch (error) {
+      stats.errors.push(`UI: ${error}`);
+    }
+  };
+  if ((bridge && options.get("ui") !== "0") || options.get("ui") === "1") void loadOverlay();
   // The worker sends a picture every display frame, still scene or not: nothing for 3 s means
   // the stream is gone (a lab restart), and the session just waits. Reload once it's back.
   let lastReceived = -1, quietSince = performance.now();
@@ -307,6 +392,7 @@ async function main() {
   } finally {
     clearInterval(watchdog);
     stopped = true;
+    overlay?.detach();
     endXr?.();
     poseTrack.close();
     closeInput?.();

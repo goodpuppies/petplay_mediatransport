@@ -1,1 +1,11 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetPlay stream</title><style>body{margin:0;background:#101318;color:#dce5ef;font:15px system-ui}header{padding:16px 24px;display:flex;justify-content:space-between}canvas{display:block;width:100%;height:auto;background:#000}#status{color:#9eb6ce}p{padding:0 24px;color:#9eb6ce}</style><header><strong>PetPlay · live stereo</strong><span id="status">Connecting…</span></header><canvas id="video" width="1920" height="1080"></canvas><p>Left eye · Right eye</p><script type="module" src="/viewer.js"></script></html>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetPlay stream</title><style>
+body{margin:0;background:#000;color:#dce5ef;font:14px system-ui;height:100dvh;overflow:hidden;display:flex;align-items:center;justify-content:center}
+canvas{display:block;background:#000}
+/* The bar overlays the picture: shown while the stream isn't live, or from the top edge. */
+#reveal{position:fixed;top:0;left:0;right:0;height:4px;z-index:3}
+header{position:fixed;top:0;left:0;right:0;z-index:2;display:flex;gap:10px;align-items:center;padding:6px 12px;background:rgba(16,19,24,.88);visibility:hidden;opacity:0;transition:opacity .15s .25s,visibility 0s .4s}
+#reveal:hover+header,header:hover,header:focus-within,body:not([data-live]) header{visibility:visible;opacity:1;transition:opacity .15s}
+header strong{margin-right:auto}
+#status{color:#9eb6ce}
+.overlay{position:fixed;left:50%;transform:translateX(-50%);z-index:2;box-sizing:border-box}
+</style><div id="reveal"></div><header><strong>PetPlay · live stereo</strong><span id="status">Connecting…</span></header><canvas id="video" width="1920" height="1080"></canvas><script type="module" src="/viewer.js"></script></html>

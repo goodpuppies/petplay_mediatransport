@@ -31,23 +31,22 @@ let source = { width: 1920, height: 1080 };
 Object.assign(canvas.style, {
   width: "auto",
   height: "auto",
-  maxWidth: "100%",
-  maxHeight: "calc(100dvh - 140px)",
-  margin: "0 auto",
+  maxWidth: "100vw",
+  maxHeight: "100dvh",
 });
+const fullscreenButton = document.createElement("button");
+fullscreenButton.textContent = "Fullscreen";
+fullscreenButton.onclick = () => {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen().then(() => canvas.focus());
+};
+document.addEventListener("fullscreenchange", () => {
+  fullscreenButton.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+});
+document.querySelector("header")?.append(fullscreenButton);
 function updateView() {
   canvas.width = showsWholePicture(view) ? source.width : source.width / 2;
   canvas.height = source.height;
-  const label = document.querySelector("p");
-  if (label) {
-    label.textContent = view === "full"
-      ? `${source.width}\u00d7${source.height} source`
-      : view === "stereo"
-      ? "Left eye · Right eye"
-      : view === "left"
-      ? "Left eye"
-      : "Right eye";
-  }
 }
 updateView();
 viewSelect.onchange = () => {
@@ -55,7 +54,18 @@ viewSelect.onchange = () => {
   updateView();
 };
 
-const status = document.querySelector("#status")!;
+const statusText = document.querySelector("#status")!;
+/** The status line; the overlaid bar stays up while the stream isn't live. */
+const status = {
+  get textContent() {
+    return statusText.textContent;
+  },
+  set textContent(text: string | null) {
+    statusText.textContent = text;
+    if (text?.startsWith("Live")) document.body.dataset.live = "";
+    else delete document.body.dataset.live;
+  },
+};
 const stats = {
   ...createReceiverStats(new URLSearchParams(location.search)),
   marker: [] as number[][],

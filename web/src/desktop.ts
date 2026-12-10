@@ -214,7 +214,24 @@ export function createDesktopControl(
     "C stick click · M dashboard · arrows left stick · H swap aiming hand · in VRChat: WASD " +
     "walk (Shift slower), Q/E turn, Space jump, Tab text (Enter copies for VRChat's keyboard, Shift+Enter chatbox), R menu (tap: quick menu; hold: radial, then " +
     "mouse steers and click selects while R is held)";
+  help.className = "overlay";
+  help.hidden = true;
+  Object.assign(help.style, {
+    bottom: "12px",
+    width: "min(900px, calc(100vw - 32px))",
+    margin: "0",
+    padding: "10px 14px",
+    background: "rgba(16,19,24,.9)",
+    color: "#9eb6ce",
+    borderRadius: "6px",
+  });
   canvas.after(help);
+  const helpButton = document.createElement("button");
+  helpButton.textContent = "Controls";
+  helpButton.onclick = () => {
+    help.hidden = !help.hidden;
+    canvas.focus();
+  };
   // Text for VRChat, opened with Tab, under the picture.
   const chat = document.createElement("input");
   chat.type = "text";
@@ -222,7 +239,8 @@ export function createDesktopControl(
   chat.placeholder =
     "Text for VRChat · Enter: copy (paste in VRChat's keyboard) · Shift+Enter: chatbox · Tab/Esc closes";
   chat.hidden = true;
-  Object.assign(chat.style, { display: "block", width: "60%", margin: "4px auto", font: "16px sans-serif" });
+  chat.className = "overlay";
+  Object.assign(chat.style, { bottom: "12px", width: "min(900px, calc(100vw - 32px))", font: "16px sans-serif" });
   canvas.after(chat);
   const openChat = () => {
     chat.hidden = false;
@@ -252,7 +270,7 @@ export function createDesktopControl(
   const takeButton = document.createElement("button");
   takeButton.textContent = "Take control";
   takeButton.onclick = () => bridge.takeControl();
-  document.querySelector("header")?.append(status, takeButton);
+  document.querySelector("header")?.append(status, takeButton, helpButton);
   const showState = () => {
     status.textContent = {
       ready: " · 2D control" + (bridge.mode.mode === "vrchat" ? " · VRChat" : "") +
@@ -649,6 +667,7 @@ export function createDesktopControl(
       canvas.removeEventListener("keyup", onKeyUp);
       canvas.removeEventListener("blur", onBlur);
       help.remove();
+      helpButton.remove();
       chat.remove();
       status.remove();
       takeButton.remove();

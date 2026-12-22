@@ -20,6 +20,8 @@ export type VideoMeta = {
 export type ReceiverStats = {
   connected: boolean;
   received: number;
+  /** Of the pictures received. */
+  bytes: number;
   decoded: number;
   dropped: number;
   errors: string[];
@@ -57,6 +59,7 @@ export function createReceiverStats(options: URLSearchParams): ReceiverStats {
   return {
     connected: false,
     received: 0,
+    bytes: 0,
     decoded: 0,
     dropped: 0,
     errors: [],
@@ -341,6 +344,7 @@ export async function connectReceiver(options: ReceiverOptions) {
               throw Error("Invalid video frame");
             }
             stats.received++;
+            stats.bytes += p.length;
             const key = p[0] === 1;
             const timestamp = Number(
               new DataView(p.buffer, p.byteOffset + 1, 8).getBigUint64(0),

@@ -49,6 +49,18 @@ use anyhow::Result;
 /// must not be spawned with it.
 const EXIT_WITH_PARENT_ENV: &str = "PETPLAY_MEDIA_EXIT_WITH_PARENT";
 
+/// Bits per second the parent last asked for by a line `bitrate N` on stdin; 0 before any.
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
+pub static REQUESTED_BITRATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn parent_line(line: &str) {
+    let rate = line.strip_prefix("bitrate ").and_then(|v| v.trim().parse::<u32>().ok());
+    if let Some(rate) = rate.filter(|r| (100_000..=200_000_000).contains(r)) {
+        REQUESTED_BITRATE.store(rate, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Also reads what the parent asks for, one line each.
 fn exit_with_parent() {
     if std::env::var_os(EXIT_WITH_PARENT_ENV).is_none() {
         return;
@@ -57,6 +69,7 @@ fn exit_with_parent() {
         use std::io::{Read, Write};
         let mut stdin = std::io::stdin();
         let mut buf = [0u8; 64];
+        let mut line = Vec::new();
         loop {
             match stdin.read(&mut buf) {
                 Ok(0) | Err(_) => {
@@ -68,7 +81,16 @@ fn exit_with_parent() {
                     );
                     std::process::exit(0);
                 }
-                Ok(_) => {}
+                Ok(n) => {
+                    for &byte in &buf[..n] {
+                        if byte == b'\n' {
+                            parent_line(&String::from_utf8_lossy(&line));
+                            line.clear();
+                        } else if line.len() < 256 {
+                            line.push(byte);
+                        }
+                    }
+                }
             }
         }
     });

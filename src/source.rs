@@ -427,9 +427,12 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 fd: image,
                 color: None,
             };
+            let encoder = encoder.as_mut().unwrap();
+            let wanted = crate::REQUESTED_BITRATE.load(std::sync::atomic::Ordering::Relaxed);
+            if wanted != 0 && wanted != encoder.config().bitrate {
+                encoder.set_bitrate(wanted).context("change bitrate")?;
+            }
             let encoded = encoder
-                .as_mut()
-                .unwrap()
                 .encode_dmabuf(buffer, key)
                 .context("strict GPU DMA-BUF encode")?;
             ensure!(!encoded.is_empty(), "empty encoded frame");

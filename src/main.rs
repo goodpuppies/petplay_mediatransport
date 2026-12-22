@@ -53,7 +53,14 @@ const EXIT_WITH_PARENT_ENV: &str = "PETPLAY_MEDIA_EXIT_WITH_PARENT";
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 pub static REQUESTED_BITRATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Set by a line `key` on stdin: the next picture starts afresh.
+#[cfg_attr(not(feature = "encode"), allow(dead_code))]
+pub static REQUESTED_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn parent_line(line: &str) {
+    if line.trim() == "key" {
+        REQUESTED_KEY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let rate = line.strip_prefix("bitrate ").and_then(|v| v.trim().parse::<u32>().ok());
     if let Some(rate) = rate.filter(|r| (100_000..=200_000_000).contains(r)) {
         REQUESTED_BITRATE.store(rate, std::sync::atomic::Ordering::Relaxed);

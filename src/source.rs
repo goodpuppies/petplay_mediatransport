@@ -416,7 +416,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             );
             let start = Instant::now();
             let picked_up = monotonic();
-            let key = force_key || frames % u64::from(framerate * keyframe_seconds) == 0;
+            let key = force_key
+                || crate::REQUESTED_KEY.swap(false, std::sync::atomic::Ordering::Relaxed)
+                || frames % u64::from(framerate * keyframe_seconds) == 0;
             force_key = false;
             let buffer = DmaBuf {
                 drm_format: drm::ARGB8888,

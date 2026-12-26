@@ -108,6 +108,8 @@ fn exit_with_parent() {
 }
 
 fn main() -> Result<()> {
+    // Every mode: watches PetPlay itself, whatever stdin is used for.
+    stageforge_actor::exit_with_parent();
     exit_with_parent();
     let args: Vec<_> = std::env::args_os().collect();
     #[cfg(all(feature = "decode-windows", target_os = "windows"))]

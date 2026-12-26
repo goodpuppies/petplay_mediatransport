@@ -61,6 +61,10 @@ fn parent_line(line: &str) {
     if line.trim() == "key" {
         REQUESTED_KEY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(feature = "audio")]
+    if let Some(volume) = line.strip_prefix("volume ").and_then(|v| v.trim().parse::<f32>().ok()) {
+        audio::set_volume(volume);
+    }
     let rate = line.strip_prefix("bitrate ").and_then(|v| v.trim().parse::<u32>().ok());
     if let Some(rate) = rate.filter(|r| (100_000..=200_000_000).contains(r)) {
         REQUESTED_BITRATE.store(rate, std::sync::atomic::Ordering::Relaxed);

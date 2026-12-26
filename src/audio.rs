@@ -8,6 +8,8 @@
 //!   petplay-media receive-audio SHARE_CODE
 //!   petplay-media receive-audio https://HOST:PORT/ CERT_SHA256
 //!
+//! A parent that holds its stdin sets how loud it plays by a line `volume N` (0 to 1).
+//!
 //! It prints `AUDIO_PLAYING device=… rate=…` once the output runs and `AUDIO_STATS` every
 //! five seconds.
 //!
@@ -116,6 +118,15 @@ impl AudioPublisher {
     }
 }
 
+/// How loud `receive-audio` plays (`f32` bits), set by a line `volume N` on stdin.
+static VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1f32.to_bits());
+
+pub fn set_volume(volume: f32) {
+    if volume.is_finite() {
+        VOLUME.store(volume.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Decoded audio waiting for the output, interleaved stereo at `RATE`.
 struct Jitter {
     buffer: VecDeque<f32>,
@@ -125,6 +136,8 @@ struct Jitter {
     position: f64,
     underruns: u64,
     dropped: u64,
+    /// The volume right now: it glides to `VOLUME`, since a jump clicks.
+    gain: f32,
 }
 
 /// Played this far behind the newest packet: absorbs network jitter.
@@ -158,7 +171,11 @@ impl Jitter {
         if self.priming && self.buffer.len() / CHANNELS >= TARGET {
             self.priming = false;
         }
+        let volume = f32::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed));
+        // About 10 ms to most of the way.
+        let glide = (100.0 / rate as f32).min(1.0);
         for frame in out.chunks_mut(channels) {
+            self.gain += (volume - self.gain) * glide;
             let available = self.buffer.len() / CHANNELS;
             let index = self.position as usize;
             let (left, right) = if !self.priming && index + 1 < available {
@@ -184,7 +201,7 @@ impl Jitter {
                     1 => right,
                     _ => 0.0,
                 };
-                *sample = T::from_sample(value);
+                *sample = T::from_sample(value * self.gain);
             }
         }
         let consumed = (self.position as usize).min(self.buffer.len() / CHANNELS);
@@ -307,6 +324,7 @@ pub fn receive(args: &[std::ffi::OsString]) -> Result<()> {
         position: 0.0,
         underruns: 0,
         dropped: 0,
+        gain: f32::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed)),
     }));
     let _output = open_output(jitter.clone())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()

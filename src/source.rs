@@ -152,21 +152,31 @@ fn receive(fd: &OwnedFd) -> Result<Option<([u8; FRAME], Vec<OwnedFd>)>> {
     );
     Ok(Some((bytes, fds)))
 }
-fn wait_ready(fd: &OwnedFd) -> Result<()> {
+enum FenceWait {
+    Ready,
+    TimedOut,
+}
+
+const MAX_CONSECUTIVE_FENCE_TIMEOUTS: u32 = 5;
+
+fn wait_ready(fd: &OwnedFd) -> Result<FenceWait> {
     let mut p = libc::pollfd {
         fd: fd.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    syscall(
+    let n = syscall(
         unsafe { libc::poll(&mut p, 1, 2000) },
         "wait producer GPU fence",
     )?;
+    if n == 0 {
+        return Ok(FenceWait::TimedOut);
+    }
     ensure!(
         p.revents & libc::POLLIN != 0 && p.revents & (libc::POLLERR | libc::POLLNVAL) == 0,
-        "producer GPU fence timed out or failed"
+        "producer GPU fence failed"
     );
-    Ok(())
+    Ok(FenceWait::Ready)
 }
 /// Run the encoding source. `args` is the full argument list, including the program name.
 #[path = "pose_ring.rs"]
@@ -336,6 +346,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         // receivers recover at once.
         last = [0u64; 3];
         let mut force_key = true;
+        let mut consecutive_fence_timeouts = 0u32;
         loop {
             let (b, mut fds) = match receive(&client) {
                 Ok(Some(packet)) => packet,
@@ -390,7 +401,37 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             }
             if u32at(&b, 12) == 0 {
                 let ready = fds.pop().unwrap();
-                wait_ready(&ready)?;
+                match wait_ready(&ready)? {
+                    FenceWait::Ready => consecutive_fence_timeouts = 0,
+                    FenceWait::TimedOut => {
+                        consecutive_fence_timeouts += 1;
+                        last[slot] = seq;
+                        skipped += 1;
+                        force_key = true;
+                        println!(
+                            "MEDIA_FENCE_TIMEOUT seq={seq} slot={slot} consecutive={consecutive_fence_timeouts}"
+                        );
+                        if let Err(error) = release(&client, slot, seq) {
+                            if persist {
+                                println!("MEDIA_PRODUCER_LOST slot release failed: {error}");
+                                break;
+                            }
+                            bail!("slot release failed: {error}");
+                        }
+                        if consecutive_fence_timeouts >= MAX_CONSECUTIVE_FENCE_TIMEOUTS {
+                            if persist {
+                                println!("MEDIA_PRODUCER_LOST producer GPU fence stalled");
+                                break;
+                            }
+                            bail!(
+                                "producer GPU fence timed out {consecutive_fence_timeouts} times in a row"
+                            );
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                consecutive_fence_timeouts = 0;
             }
             let image = fds.pop().unwrap();
             if encoder.is_none() {
@@ -618,6 +659,7 @@ pub fn run_socket_feed(
         stats.connected.store(true, Ordering::Relaxed);
         let mut last = [0u64; 3];
         let mut force_key = true;
+        let mut consecutive_fence_timeouts = 0u32;
         while !stop.load(Ordering::Relaxed) {
             if !poll_readable(&client, 100)? {
                 continue;
@@ -675,7 +717,38 @@ pub fn run_socket_feed(
             }
             if u32at(&b, 12) == 0 {
                 let ready = fds.pop().unwrap();
-                wait_ready(&ready)?;
+                match wait_ready(&ready)? {
+                    FenceWait::Ready => consecutive_fence_timeouts = 0,
+                    FenceWait::TimedOut => {
+                        consecutive_fence_timeouts += 1;
+                        last[slot] = seq;
+                        force_key = true;
+                        eprintln!(
+                            "[petplayMedia] producer GPU fence timeout seq={seq} slot={slot} consecutive={consecutive_fence_timeouts}"
+                        );
+                        if let Err(error) = release(&client, slot, seq) {
+                            if cfg.persist {
+                                eprintln!("[petplayMedia] slot release failed: {error}");
+                                break;
+                            }
+                            stats.connected.store(false, Ordering::Relaxed);
+                            bail!("slot release failed: {error}");
+                        }
+                        if consecutive_fence_timeouts >= MAX_CONSECUTIVE_FENCE_TIMEOUTS {
+                            if cfg.persist {
+                                eprintln!("[petplayMedia] producer GPU fence stalled");
+                                break;
+                            }
+                            stats.connected.store(false, Ordering::Relaxed);
+                            bail!(
+                                "producer GPU fence timed out {consecutive_fence_timeouts} times in a row"
+                            );
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                consecutive_fence_timeouts = 0;
             }
             let image = fds.pop().unwrap();
             if encoder.is_none() || geometry != Some((width, height)) {

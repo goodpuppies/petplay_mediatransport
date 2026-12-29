@@ -494,7 +494,14 @@ async fn accept_loop(state: Arc<State>, endpoint: Endpoint, tier: &'static str) 
                         }),
                     );
                 }
-                Err(error) => eprintln!("[link] incoming ({tier}) connection failed: {error:#}"),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    // Late replies to iroh's own network probes look like new connections that
+                    // cannot be decrypted, a few a minute. A refused peer reads "rejected locally".
+                    if !error.contains("authentication failed") {
+                        eprintln!("[link] incoming ({tier}) connection failed: {error}");
+                    }
+                }
             }
         });
     }
